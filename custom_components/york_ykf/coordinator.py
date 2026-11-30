@@ -267,6 +267,37 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
         await self.async_request_refresh()
         return True
 
+    async def async_write_byte(self, address: int, shift: int, value: int) -> bool:
+        """Zmień jeden bajt rejestru PLC, zachowując drugi bajt."""
+        if not 0 <= address <= 12 or shift not in (0, 8) or not 0 <= value <= 0xFF:
+            _LOGGER.error("Odrzucono zapis bajtu: address=%s shift=%s value=%s", address, shift, value)
+            return False
+
+        async with self._write_lock:
+            try:
+                await self._ensure_connected()
+                read_result = await self.client.read_holding_registers(
+                    address=address, count=1, device_id=self.slave
+                )
+                if read_result.isError() or not read_result.registers:
+                    _LOGGER.error("Nie można odczytać rejestru %s przed zapisem bajtu", address)
+                    return False
+                current = read_result.registers[0]
+                mask = 0xFF << shift
+                updated = (current & ~mask) | (value << shift)
+                write_result = await self.client.write_register(
+                    address=address, value=updated, device_id=self.slave
+                )
+                if write_result.isError():
+                    _LOGGER.error("Błąd zapisu bajtu rejestru %s", address)
+                    return False
+            except Exception as err:
+                _LOGGER.error("Błąd zapisu bajtu rejestru %s: %s", address, err)
+                return False
+
+        await self.async_request_refresh()
+        return True
+
     async def async_shutdown(self) -> None:
         """Zamknij połączenie Modbus."""
         if self.client.connected:
