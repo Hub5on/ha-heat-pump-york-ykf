@@ -39,7 +39,7 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
             result = await self.client.read_holding_registers(
                 address=0,
                 count=20,
-                slave=self.slave
+                device_id=self.slave
             )
 
             if result.isError():
@@ -73,7 +73,7 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
             result = await self.client.write_register(
                 address=address,
                 value=value,
-                slave=self.slave
+                device_id=self.slave
             )
             return not result.isError()
         except Exception as err:
