@@ -74,18 +74,8 @@ class YorkYKFSelect(CoordinatorEntity, SelectEntity):
     async def async_select_option(self, option: str) -> None:
         if self._key.startswith("curve_"):
             curve = int(option)
-            address = 6
             bit_offset = 0 if self._key == "curve_zone1" else 8
-            async with self.coordinator._write_lock:
-                await self.coordinator._ensure_connected()
-                result = await self.coordinator.client.read_holding_registers(
-                    address=address, count=1, device_id=self.coordinator.slave
-                )
-                if result.isError():
-                    return
-                current = result.registers[0]
-                updated = (current & ~(0xFF << bit_offset)) | (curve << bit_offset)
-            await self.coordinator.async_write_register(address, updated)
+            await self.coordinator.async_write_byte(6, bit_offset, curve)
             return
 
         if self._key == "quiet_level":
