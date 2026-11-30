@@ -2,21 +2,21 @@
   "config": {
     "step": {
       "user": {
-        "title": "York YKF Heat Pump",
-        "description": "Podaj dane połączenia z bramką Modbus (np. USR-DR164).",
+        "title": "Pompa ciepła York YKF",
+        "description": "Podaj dane połączenia z bramką Modbus TCP (np. kompatybilną bramką USR).",
         "data": {
           "host": "Adres IP",
-          "port": "Port",
+          "port": "Port TCP",
           "slave": "Adres slave (Unit ID)"
         }
       }
     },
     "error": {
       "cannot_connect": "Nie można połączyć się z urządzeniem",
-      "unknown": "Nieznany błąd"
+      "unknown": "Nieoczekiwany błąd"
     },
     "abort": {
-      "already_configured": "Urządzenie jest już skonfigurowane"
+      "already_configured": "To urządzenie jest już skonfigurowane"
     }
   }
 }
