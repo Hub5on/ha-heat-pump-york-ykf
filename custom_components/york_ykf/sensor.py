@@ -2,7 +2,6 @@ from homeassistant.components.sensor import (
     SensorEntity, SensorDeviceClass, SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -12,12 +11,10 @@ from .coordinator import YorkYKFCoordinator
 
 
 SENSORS = [
-    # Zachowane identyfikatory istniejących encji.
     ("target_temp", "Temperatura zadana strefy 1", "°C", "temperature"),
     ("water_in_temp", "Temperatura wody wlot", "°C", "temperature"),
     ("water_out_temp", "Temperatura wody wylot", "°C", "temperature"),
     ("ambient_temp", "Temperatura zewnętrzna", "°C", "temperature"),
-
     ("compressor_frequency", "Częstotliwość sprężarki", "Hz", "frequency"),
     ("fan_speed", "Prędkość wentylatora", "obr/min", None),
     ("pmv_opening", "Otwarcie zaworu PMV", None, None),
@@ -59,11 +56,14 @@ SENSORS = [
     ("output_energy_counter_raw", "Licznik energii wyjściowej (surowy)", None, None),
     ("t1s_zone2", "Temperatura zadana strefy 2", "°C", "temperature"),
     ("dhw_setpoint", "Temperatura zadana CWU", "°C", "temperature"),
-    ("room_air_setpoint_raw", "Nastawa temperatury powietrza (surowa)", None, None),
+    ("room_air_setpoint", "Temperatura zadana pomieszczenia", "°C", "temperature"),
     ("plc_power_flags", "Flagi zasilania i stref", None, None),
     ("function_settings", "Ustawienia funkcji sterownika", None, None),
     ("climate_curve_zone1", "Krzywa klimatyczna strefy 1", None, None),
     ("climate_curve_zone2", "Krzywa klimatyczna strefy 2", None, None),
+    ("forced_water_heating", "Wymuszenie ogrzewania wody – kod", None, None),
+    ("forced_tbh", "Wymuszenie TBH – kod", None, None),
+    ("forced_ibh1", "Wymuszenie IBH – kod", None, None),
 ]
 
 
