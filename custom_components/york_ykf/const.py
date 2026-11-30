@@ -1,0 +1,8 @@
+DOMAIN = "york_ykf"
+DEFAULT_PORT = 8899
+DEFAULT_SLAVE = 1
+DEFAULT_SCAN_INTERVAL = 15
+
+CONF_HOST = "host"
+CONF_PORT = "port"
+CONF_SLAVE = "slave"
