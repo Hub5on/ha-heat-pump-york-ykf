@@ -74,7 +74,9 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
 
             def temp(address: int):
                 raw = reg(address)
-                if raw in (0x00FF, 0xFFFF):
+                # 0xFFFF jest prawidłową wartością -1°C w kodzie U2.
+                # 0x00FF pozostaje znacznikiem braku czujnika dla tej mapy.
+                if raw == 0x00FF:
                     return None
                 return float(_signed_register(raw))
 
