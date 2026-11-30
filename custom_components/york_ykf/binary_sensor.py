@@ -10,34 +10,39 @@ from .const import DOMAIN
 from .coordinator import YorkYKFCoordinator
 
 
-# Rejestr 128: statusy. Rejestr 129: wyjścia obciążenia.
+# Rejestr 128 – statusy urządzenia. Numeracja bitów zgodna z tabelą producenta.
 STATUS_BITS = [
     (1, "Odszranianie", "cold"),
     (2, "Zabezpieczenie przeciwzamrożeniowe", None),
     (3, "Powrót oleju", None),
     (4, "Zdalne włączanie/wyłączanie", None),
+    (5, "Tryb testowy jednostki zewnętrznej", None),
     (6, "Termostat żąda grzania", None),
     (7, "Termostat żąda chłodzenia", None),
     (8, "Wejście energii słonecznej", None),
     (9, "Ochrona przeciwzamrożeniowa zasobnika CWU", None),
+    (10, "Sygnał SG – wysoka cena energii", None),
+    (11, "Sygnał EUV – darmowa energia", None),
 ]
+
+# Rejestr 129 – wyjścia sterownika, nie potwierdzenie fizycznej pracy urządzeń.
 OUTPUT_BITS = [
-    (0, "Grzałka IBH1", None),
-    (1, "Grzałka IBH2", None),
-    (2, "Grzałka zasobnika TBH", None),
-    (3, "Pompa wody PUMP_I", "running"),
-    (4, "Zawór SV1", None),
-    (5, "Zawór SV2", None),
-    (6, "Zewnętrzna pompa wody P_o", "running"),
-    (7, "Pompa powrotu P_d", "running"),
-    (8, "Pompa mieszająca P_c", "running"),
-    (9, "Zawór SV3", None),
-    (10, "HEAT 4", None),
-    (11, "Pompa solarna", "running"),
-    (12, "Alarm jednostki", "problem"),
-    (13, "Sprężarka pracuje", "running"),
-    (14, "Dodatkowe źródło ciepła", None),
-    (15, "Odszranianie jednostki", "cold"),
+    (0, "Wyjście grzałki IBH1", None),
+    (1, "Wyjście grzałki IBH2", None),
+    (2, "Wyjście grzałki zasobnika TBH", None),
+    (3, "Wyjście pompy PUMP_I", None),
+    (4, "Wyjście zaworu SV1", None),
+    (5, "Wyjście zaworu SV2", None),
+    (6, "Wyjście pompy P_o", None),
+    (7, "Wyjście pompy P_d", None),
+    (8, "Wyjście pompy mieszającej P_c", None),
+    (9, "Wyjście zaworu SV3", None),
+    (10, "Wyjście HEAT 4", None),
+    (11, "Wyjście pompy solarnej", None),
+    (12, "Wyjście alarmu jednostki", "problem"),
+    (13, "Sygnał RUN sprężarki", None),
+    (14, "Wyjście dodatkowego źródła ciepła", None),
+    (15, "Wyjście DEFROST", "cold"),
 ]
 
 
@@ -47,19 +52,25 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator: YorkYKFCoordinator = hass.data[DOMAIN][entry.entry_id]
-    entities = []
-    for bit, name, device_class in STATUS_BITS:
-        entities.append(YorkYKFBitSensor(
+    entities = [
+        YorkYKFBitSensor(
             coordinator, entry, "status_bits", bit, f"Status: {name}", device_class
-        ))
-    for bit, name, device_class in OUTPUT_BITS:
-        entities.append(YorkYKFBitSensor(
+        )
+        for bit, name, device_class in STATUS_BITS
+    ]
+    entities.extend(
+        YorkYKFBitSensor(
             coordinator, entry, "output_bits", bit, name, device_class
-        ))
+        )
+        for bit, name, device_class in OUTPUT_BITS
+    )
+    entities.append(YorkYKFCompressorRunningSensor(coordinator, entry))
     async_add_entities(entities)
 
 
 class YorkYKFBitSensor(CoordinatorEntity, BinarySensorEntity):
+    """Pojedynczy bit z rejestru statusu lub wyjść."""
+
     def __init__(self, coordinator, entry, key, bit, name, device_class):
         super().__init__(coordinator)
         self._key = key
@@ -81,3 +92,23 @@ class YorkYKFBitSensor(CoordinatorEntity, BinarySensorEntity):
     def is_on(self):
         value = self.coordinator.data.get(self._key)
         return bool(value is not None and (value & (1 << self._bit)))
+
+
+class YorkYKFCompressorRunningSensor(CoordinatorEntity, BinarySensorEntity):
+    """Rzeczywista praca sprężarki wyznaczona z częstotliwości > 0 Hz."""
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_compressor_running_frequency"
+        self._attr_name = "Sprężarka pracuje (częstotliwość)"
+        self._attr_device_class = BinarySensorDeviceClass.RUNNING
+        self._attr_device_info = {
+            "identifiers": {(DOMAIN, entry.entry_id)},
+            "name": "York YKF Heat Pump",
+            "manufacturer": "York",
+            "model": "YKF",
+        }
+
+    @property
+    def is_on(self):
+        return (self.coordinator.data.get("compressor_frequency") or 0) > 0
