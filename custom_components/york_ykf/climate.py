@@ -146,11 +146,9 @@ class YorkYKFDHWClimate(CoordinatorEntity, ClimateEntity):
 
     @property
     def hvac_action(self):
-        if self.hvac_mode == HVACMode.OFF:
-            return HVACAction.OFF
-        if not self.coordinator.data.get("compressor_running"):
-            return HVACAction.IDLE
-        return HVACAction.HEATING
+        # Sprężarka może pracować na potrzeby CO, więc jej stan nie potwierdza
+        # faktycznego grzania zasobnika CWU.
+        return HVACAction.OFF if self.hvac_mode == HVACMode.OFF else HVACAction.IDLE
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         # Celowo nie zapisujemy BIT2, dopóki jego mapowanie nie zostanie
