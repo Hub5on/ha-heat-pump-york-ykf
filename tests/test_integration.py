@@ -1,13 +1,16 @@
 """Basic offline checks for the York YKF integration."""
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
 
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
 from custom_components.york_ykf.coordinator import YorkYKFCoordinator, _signed_register
 
-ROOT = Path(__file__).resolve().parents[1]
 INTEGRATION = ROOT / "custom_components" / "york_ykf"
 
 
