@@ -1,12 +1,16 @@
 {
   "domain": "york_ykf",
   "name": "York YKF Heat Pump",
-  "codeowners": ["@Hub5on"],
+  "codeowners": [
+    "@Hub5on"
+  ],
   "config_flow": true,
   "dependencies": [],
   "documentation": "https://github.com/Hub5on/ha-heat-pump-york-ykf",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/Hub5on/ha-heat-pump-york-ykf/issues",
-  "requirements": ["pymodbus>=3.6.0"],
-  "version": "0.1.0"
+  "requirements": [
+    "pymodbus>=3.10.0"
+  ],
+  "version": "0.2.0"
 }

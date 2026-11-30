@@ -1,4 +1,6 @@
-from homeassistant.components.sensor import SensorEntity, SensorDeviceClass, SensorStateClass
+from homeassistant.components.sensor import (
+    SensorEntity, SensorDeviceClass, SensorStateClass,
+)
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant
@@ -8,39 +10,103 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 from .coordinator import YorkYKFCoordinator
 
+
+SENSORS = [
+    # Zachowane identyfikatory istniejących encji.
+    ("target_temp", "Temperatura zadana strefy 1", "°C", "temperature"),
+    ("water_in_temp", "Temperatura wody wlot", "°C", "temperature"),
+    ("water_out_temp", "Temperatura wody wylot", "°C", "temperature"),
+    ("ambient_temp", "Temperatura zewnętrzna", "°C", "temperature"),
+
+    ("compressor_frequency", "Częstotliwość sprężarki", "Hz", "frequency"),
+    ("fan_speed", "Prędkość wentylatora", "obr/min", None),
+    ("pmv_opening", "Otwarcie zaworu PMV", None, None),
+    ("t3_condenser_temp", "Temperatura skraplacza T3", "°C", "temperature"),
+    ("compressor_discharge_temp", "Temperatura tłoczenia sprężarki", "°C", "temperature"),
+    ("compressor_return_air_temp", "Temperatura powrotu sprężarki", "°C", "temperature"),
+    ("t1_water_out_temp", "Temperatura wody T1", "°C", "temperature"),
+    ("t1b_temp", "Temperatura T1B", "°C", "temperature"),
+    ("t2_liquid_temp", "Temperatura czynnika T2", "°C", "temperature"),
+    ("t2b_gas_temp", "Temperatura czynnika T2B", "°C", "temperature"),
+    ("room_temp_ta", "Temperatura pomieszczenia Ta", "°C", "temperature"),
+    ("dhw_temp_t5", "Temperatura zasobnika CWU T5", "°C", "temperature"),
+    ("high_pressure", "Ciśnienie wysokie", "kPa", "pressure"),
+    ("low_pressure", "Ciśnienie niskie", "kPa", "pressure"),
+    ("outdoor_current", "Prąd jednostki zewnętrznej", "A", None),
+    ("outdoor_voltage", "Napięcie jednostki zewnętrznej", "V", None),
+    ("buffer_temp_tbt1", "Temperatura bufora Tbt1", "°C", "temperature"),
+    ("buffer_temp_tbt2", "Temperatura bufora Tbt2", "°C", "temperature"),
+    ("compressor_runtime_hours", "Czas pracy sprężarki", "h", "duration"),
+    ("unit_capacity_code", "Kod wydajności urządzenia", None, None),
+    ("current_error_code", "Kod błędu prądowego", None, None),
+    ("error_code_1", "Kod błędu 1", None, None),
+    ("error_code_2", "Kod błędu 2", None, None),
+    ("error_code_3", "Kod błędu 3", None, None),
+    ("hydraulic_software_version", "Wersja oprogramowania modułu hydraulicznego", None, None),
+    ("wired_controller_version", "Wersja sterownika przewodowego", None, None),
+    ("target_frequency", "Zadana częstotliwość sprężarki", "Hz", "frequency"),
+    ("dc_bus_current", "Prąd szyny DC", "A", None),
+    ("dc_bus_voltage", "Napięcie szyny DC", "V", None),
+    ("tf_module_temp", "Temperatura modułu TF", "°C", "temperature"),
+    ("calculated_t1s_zone1", "Obliczona nastawa T1S strefy 1", "°C", "temperature"),
+    ("calculated_t1s_zone2", "Obliczona nastawa T1S strefy 2", "°C", "temperature"),
+    ("water_flow", "Przepływ wody", "m³/h", None),
+    ("outdoor_current_limit_scheme", "Schemat ograniczenia prądu", None, None),
+    ("hydraulic_module_power", "Moc modułu hydraulicznego", "kW", "power"),
+    ("solar_temp", "Temperatura solarna", "°C", "temperature"),
+    ("parallel_units_status", "Status jednostek równoległych", None, None),
+    ("electric_energy_counter_raw", "Licznik energii elektrycznej (surowy)", None, None),
+    ("output_energy_counter_raw", "Licznik energii wyjściowej (surowy)", None, None),
+    ("t1s_zone2", "Temperatura zadana strefy 2", "°C", "temperature"),
+    ("dhw_setpoint", "Temperatura zadana CWU", "°C", "temperature"),
+    ("room_air_setpoint_raw", "Nastawa temperatury powietrza (surowa)", None, None),
+    ("plc_power_flags", "Flagi zasilania i stref", None, None),
+    ("function_settings", "Ustawienia funkcji sterownika", None, None),
+    ("climate_curve_zone1", "Krzywa klimatyczna strefy 1", None, None),
+    ("climate_curve_zone2", "Krzywa klimatyczna strefy 2", None, None),
+]
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator: YorkYKFCoordinator = hass.data[DOMAIN][entry.entry_id]
+    async_add_entities(
+        YorkYKFSensor(coordinator, entry, key, name, unit, kind)
+        for key, name, unit, kind in SENSORS
+    )
 
-    sensors = [
-        YorkYKFTemperatureSensor(coordinator, entry, "target_temp", "Temperatura zadana", "mdi:thermometer"),
-        YorkYKFTemperatureSensor(coordinator, entry, "water_out_temp", "Temperatura wody wylot", "mdi:thermometer-water"),
-        YorkYKFTemperatureSensor(coordinator, entry, "water_in_temp", "Temperatura wody wlot", "mdi:thermometer-water"),
-        YorkYKFTemperatureSensor(coordinator, entry, "ambient_temp", "Temperatura zewnętrzna", "mdi:sun-thermometer"),
-    ]
-    async_add_entities(sensors)
 
-class YorkYKFTemperatureSensor(CoordinatorEntity, SensorEntity):
-    """Sensor temperatury."""
+class YorkYKFSensor(CoordinatorEntity, SensorEntity):
+    """Pojedynczy parametr pompy York YKF."""
 
-    def __init__(self, coordinator, entry, key, name, icon):
+    def __init__(self, coordinator, entry, key, name, unit, kind):
         super().__init__(coordinator)
         self._key = key
         self._attr_unique_id = f"{entry.entry_id}_{key}"
         self._attr_name = name
-        self._attr_icon = icon
-        self._attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
-        self._attr_device_class = SensorDeviceClass.TEMPERATURE
-        self._attr_state_class = SensorStateClass.MEASUREMENT
+        self._attr_native_unit_of_measurement = unit
         self._attr_device_info = {
             "identifiers": {(DOMAIN, entry.entry_id)},
             "name": "York YKF Heat Pump",
             "manufacturer": "York",
-            "model": "YKF09CNC",
+            "model": "YKF",
         }
+        if kind == "temperature":
+            self._attr_device_class = SensorDeviceClass.TEMPERATURE
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+        elif kind == "pressure":
+            self._attr_device_class = SensorDeviceClass.PRESSURE
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+        elif kind == "frequency":
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+        elif kind == "power":
+            self._attr_device_class = SensorDeviceClass.POWER
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+        elif kind == "duration":
+            self._attr_state_class = SensorStateClass.TOTAL_INCREASING
 
     @property
     def native_value(self):
