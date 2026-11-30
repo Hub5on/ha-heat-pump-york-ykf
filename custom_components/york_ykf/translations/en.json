@@ -1,0 +1,22 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "York YKF Heat Pump",
+        "description": "Enter the connection details for your Modbus TCP gateway (for example, a compatible USR gateway).",
+        "data": {
+          "host": "IP address",
+          "port": "TCP port",
+          "slave": "Slave address (Unit ID)"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Unable to connect to the device",
+      "unknown": "Unexpected error"
+    },
+    "abort": {
+      "already_configured": "This device is already configured"
+    }
+  }
+}
