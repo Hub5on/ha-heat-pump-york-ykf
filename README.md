@@ -2,7 +2,7 @@
 
 [English](#english) | [Polski](#polski)
 
-**0.4.0-beta.1 — validation release, not a stable release.**
+**0.4.0-beta.2 — validation release, not a stable release.**
 
 ## English
 
@@ -27,6 +27,8 @@ Configure host, TCP port (default 8899) and Modbus Unit ID (default 1; match the
 - Polls require registers 0–12, 100–146, 200–208, 210–211. Unsupported maps are not silently accepted as a supported device. This is a beta for the documented monoblock family, not universal York compatibility.
 
 ### Troubleshooting
+
+FC03 transport failures are retried up to twice (three attempts total), with reconnect and short backoff. Writes are never automatically replayed. A failed telemetry update blocks control until a successful poll. DC bus voltage register 134 is scaled by 10. Climate properties support the HA 2026.11 native temperature API.
 
 Check local connectivity, TCP port, Unit ID, serial parameters and HA logs. If a command is rejected, check controller limits and settings. Report model, firmware, HA and integration versions plus sanitised logs (no credentials or public IP addresses). Use Download diagnostics in Devices & services to capture raw and decoded registers (no gateway address). Follow [the validation checklist](docs/VALIDATION.md).
 
@@ -53,6 +55,8 @@ Podaj host bramki, port TCP (domyślnie 8899) i Unit ID (domyślnie 1; zgodny ze
 - Odczyt wymaga rejestrów 0–12, 100–146, 200–208 i 210–211. Wersja beta dotyczy udokumentowanej rodziny monoblok, a nie wszystkich modeli York.
 
 ### Problemy
+
+Odczyt FC03 przy błędzie transmisji jest ponawiany maksymalnie dwukrotnie (trzy próby łącznie), z ponownym połączeniem i przerwą. Zapis nigdy nie jest automatycznie powtarzany. Nieudany odczyt blokuje sterowanie do czasu odzyskania komunikacji. Napięcie szyny DC z rejestru 134 jest mnożone przez 10. Encje climate obsługują nowe API temperatur HA 2026.11.
 
 Sprawdź połączenie, port, Unit ID, parametry RTU i logi HA. Przy odrzuconym zapisie zweryfikuj ustawienia i limity sterownika. Zgłaszając błąd podaj model, firmware, wersję HA i integracji oraz zanonimizowane logi. Pobierz diagnostykę integracji w Urządzenia i usługi, aby zapisać rejestry surowe i zdekodowane (bez adresu bramki). Skorzystaj z [listy testów](docs/VALIDATION.md).
 
