@@ -18,7 +18,7 @@ Configure host, TCP port (default 8899) and Modbus Unit ID (default 1; match the
 
 - New **and upgraded** installations start with writes disabled. Compare temperatures, operating mode, flags and controller limits against the wired controller before enabling writes via the integration's options.
 - DHW on/off requires a separate explicit confirmation of register 0 bit 2: observe the raw power flags while manually toggling DHW on the wired controller and verify that no other zone is affected. Without confirmation, the DHW switch is unavailable and its climate mode is unknown.
-- Temperature writes use current device limits (registers 201–208), with correct zone byte selection and room temperature x2 scaling. Manual CO setpoints are blocked in Auto or with the corresponding weather curve enabled. Set mode separately before temperature.
+- Temperature writes use current device limits (registers 201–208), with correct zone byte selection and room temperature x2 scaling. Manual CO setpoints are blocked in Auto or with the corresponding weather curve enabled. Set mode separately before temperature. If the existing target is incompatible with a new heating/cooling mode, change mode on the physical controller.
 - CO mode/enable uses one FC16 transaction (registers 0–1). If unsupported, use the wired controller; no automatic fallback or rollback. The unit may still reject or override commands.
 - Writes are verified by readback, not merely the acknowledgement. On failure check actual state; the command may have reached the device. Readback does not establish physical heater/valve operation. A local lock cannot prevent concurrent changes made via the wired controller or another Modbus client. Avoid competing writers.
 - Forced heater overrides and disinfection writes are deliberately removed from the supported control surface pending hardware validation. Existing registry entries for removed entities may need manual cleanup. Do not bypass built-in protection, thermostat, or installer settings.
@@ -28,7 +28,7 @@ Configure host, TCP port (default 8899) and Modbus Unit ID (default 1; match the
 
 ### Troubleshooting
 
-Check local connectivity, TCP port, Unit ID, serial parameters and HA logs. If a command is rejected, check controller limits and settings. Report model, firmware, HA and integration versions plus sanitised logs (no credentials or public IP addresses). Follow [the validation checklist](docs/VALIDATION.md).
+Check local connectivity, TCP port, Unit ID, serial parameters and HA logs. If a command is rejected, check controller limits and settings. Report model, firmware, HA and integration versions plus sanitised logs (no credentials or public IP addresses). Use Download diagnostics in Devices & services to capture raw and decoded registers (no gateway address). Follow [the validation checklist](docs/VALIDATION.md).
 
 ## Polski
 
@@ -44,7 +44,7 @@ Podaj host bramki, port TCP (domyślnie 8899) i Unit ID (domyślnie 1; zgodny ze
 
 - Nowe **i aktualizowane** instalacje domyślnie nie zapisują rejestrów. Porównaj temperatury, tryb, flagi i limity z panelem fizycznym. Dopiero potem włącz sterowanie w opcjach integracji.
 - Włączanie CWU wymaga osobnego potwierdzenia mapowania BIT2 rejestru 0. Zmień CWU na panelu fizycznym i obserwuj flagi zasilania; upewnij się, że nie zmienia się inna strefa. Bez potwierdzenia przełącznik CWU jest niedostępny, a tryb climate nieznany.
-- Nastawy są weryfikowane według bieżących limitów urządzenia (201–208). Nastawa CO w Auto albo przy aktywnej krzywej jest blokowana. Zmień tryb osobno przed zmianą temperatury.
+- Nastawy są weryfikowane według bieżących limitów urządzenia (201–208). Nastawa CO w Auto albo przy aktywnej krzywej jest blokowana. Zmień tryb osobno przed zmianą temperatury. Jeśli dotychczasowa nastawa jest niezgodna z nowym trybem, zmień tryb na panelu fizycznym.
 - Zmiana trybu i zezwolenia CO wykorzystuje jedną operację FC16. Jeśli sterownik jej nie obsługuje, użyj panelu fizycznego; nie ma automatycznego zapisu zastępczego ani cofania.
 - Każdy zapis wymaga odczytu kontrolnego. Błąd nie oznacza, że urządzenie na pewno nie otrzymało komendy. Sprawdź stan na panelu. Blokada w HA nie zapobiega równoczesnej zmianie przez panel lub innego klienta Modbus.
 - Wymuszenia grzałek i zapis dezynfekcji są wyłączone do czasu testów sprzętowych. Stare encje mogą wymagać usunięcia z rejestru HA. Nie omijaj zabezpieczeń urządzenia.
@@ -54,6 +54,6 @@ Podaj host bramki, port TCP (domyślnie 8899) i Unit ID (domyślnie 1; zgodny ze
 
 ### Problemy
 
-Sprawdź połączenie, port, Unit ID, parametry RTU i logi HA. Przy odrzuconym zapisie zweryfikuj ustawienia i limity sterownika. Zgłaszając błąd podaj model, firmware, wersję HA i integracji oraz zanonimizowane logi. Skorzystaj z [listy testów](docs/VALIDATION.md).
+Sprawdź połączenie, port, Unit ID, parametry RTU i logi HA. Przy odrzuconym zapisie zweryfikuj ustawienia i limity sterownika. Zgłaszając błąd podaj model, firmware, wersję HA i integracji oraz zanonimizowane logi. Pobierz diagnostykę integracji w Urządzenia i usługi, aby zapisać rejestry surowe i zdekodowane (bez adresu bramki). Skorzystaj z [listy testów](docs/VALIDATION.md).
 
 MIT license.

@@ -51,6 +51,17 @@ class YorkYKFNumber(CoordinatorEntity, NumberEntity):
         }
 
     @property
+    def available(self):
+        data = self.coordinator.data or {}
+        if self._address == 3 and not data.get("config_210", 0) & (1 << 4):
+            return False
+        if self._address == 4 and not data.get("config_210", 0) & (1 << 15):
+            return False
+        if self._address == 12 and not data.get("config_211", 0) & (1 << 3):
+            return False
+        return super().available and self.coordinator.controls_enabled
+
+    @property
     def native_value(self):
         return self.coordinator.data.get(self._key)
 

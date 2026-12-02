@@ -89,7 +89,7 @@ def fake_coordinator(enabled=True, confirm=False):
     c.client = MagicMock()
     c.slave = 1
     c._ensure_connected = AsyncMock()
-    c.async_request_refresh = AsyncMock()
+    c.async_refresh = AsyncMock()
     c._apply_locked = AsyncMock()
     plc = [4,3,0,42,45,0,0x0403,0,0,0,0,38,38]
     limits = [0x0712,0x1919,0x0505,0x3737,0x1616,60,34,60,40]
@@ -176,3 +176,66 @@ async def test_readback_accepts_delayed_update(monkeypatch):
     c._read_registers = AsyncMock(side_effect=[[4],[6]])
     await c._verify_locked(0,[2],[2])
     assert c._read_registers.await_count == 2
+
+@pytest.mark.asyncio
+async def test_poll_decodes_signed_temperatures_and_scales():
+    c,plc,limits = fake_coordinator()
+    unit = [0] * 47
+    for address,value in {100:55,101:3,104:33,105:35,107:0xFFFF,111:25,115:45,120:37,121:255,134:3250,138:125,140:450,143:1,144:2,145:3,146:4}.items():
+        unit[address-100] = value
+    async def read(address,count):
+        return {0:plc,100:unit,200:limits,210:[(1<<15)|(1<<7),1<<1]}[address]
+    c._read_registers = AsyncMock(side_effect=read)
+    data = await c._async_update_data()
+    assert data["ambient_temp"] == -1
+    assert data["compressor_running"] is True
+    assert data["room_air_setpoint"] == 21
+    assert data["buffer_temp_tbt1"] == 37
+    assert data["buffer_temp_tbt2"] is None
+    assert data["t1b_temp"] is None
+    assert data["dhw_temp_t5"] == 45
+    assert data["water_flow"] == 1.25
+    assert data["hydraulic_module_power"] == 4.5
+    assert data["dc_bus_voltage"] == 325
+    assert data["electric_energy_counter_raw"] == 65538
+    assert data["output_energy_counter_raw"] == 196612
+
+
+@pytest.mark.asyncio
+async def test_short_read_and_invalid_words():
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+    c,_,_ = fake_coordinator()
+    c._read_registers = YorkYKFCoordinator._read_registers.__get__(c)
+    response = MagicMock()
+    response.isError.return_value = False
+    response.registers = [0]
+    c.client.read_holding_registers = AsyncMock(return_value=response)
+    with pytest.raises(UpdateFailed):
+        await c._read_registers(100,2)
+    response.registers = [0,65536]
+    with pytest.raises(UpdateFailed):
+        await c._read_registers(100,2)
+
+
+@pytest.mark.asyncio
+async def test_mode_change_rejects_incompatible_existing_target():
+    c,_,_ = fake_coordinator()
+    with pytest.raises(HomeAssistantError):
+        await c.async_set_co_mode(2)
+    c._apply_locked.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_readback_and_write_ack():
+    c,_,_ = fake_coordinator()
+    c._apply_locked = YorkYKFCoordinator._apply_locked.__get__(c)
+    c._verify_locked = AsyncMock()
+    response = MagicMock()
+    response.isError.return_value = True
+    c.client.write_register = AsyncMock(return_value=response)
+    with pytest.raises(HomeAssistantError):
+        await c._apply_locked(11,[40],[65535])
+    c._verify_locked.assert_not_awaited()
+    response.isError.return_value = False
+    await c._apply_locked(11,[40],[65535])
+    c._verify_locked.assert_awaited_once_with(11,[40],[65535])

@@ -91,6 +91,8 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                 # Reject implausible values without treating -1°C as missing.
                 return float(value) if -80 <= value <= 180 else None
 
+            if limits[0] >> 8 != 0x07:
+                raise UpdateFailed("Unrecognised device type; expected an air-to-water heat pump")
             cfg210, cfg211 = config
             tbt1_enabled = bool(cfg211 & (1 << 1))
             tbt2_enabled = bool(cfg211 & (1 << 12))
@@ -224,7 +226,11 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
 
     @property
     def dhw_control_enabled(self) -> bool:
-        return self.controls_enabled and self.entry.options.get("confirm_dhw_bit2", False)
+        return self.controls_enabled and self.dhw_bit_confirmed
+
+    @property
+    def dhw_bit_confirmed(self) -> bool:
+        return self.entry.options.get("confirm_dhw_bit2", False)
 
     @staticmethod
     def temperature_bounds(address: int, plc: list[int], limits: list[int]):
@@ -288,12 +294,19 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                     raise HomeAssistantError("Unrecognised device type; writes blocked")
                 if kind == "mode":
                     # The operating mode is shared between zones.
-                    if plc[0] & 0x0009:
+                    if value != 0 and plc[0] & 0x0009:
                         raise HomeAssistantError("Another CO control channel is enabled; use the wired controller")
                     if value in (1, 3) and not cfg210 & (1 << 7):
                         raise HomeAssistantError("Heating is not enabled in device configuration")
                     if value in (1, 2) and not cfg210 & (1 << 9):
                         raise HomeAssistantError("Cooling is not enabled in device configuration")
+                    if value in (2, 3) and value != plc[1] and not plc[5] & (1 << 12):
+                        # A mode change can make the old manual water target invalid.
+                        proposed = plc.copy()
+                        proposed[1] = value
+                        bounds = self.temperature_bounds(11, proposed, limits)
+                        if bounds is None or not bounds[0] <= plc[11] <= bounds[1]:
+                            raise HomeAssistantError("Current water target is outside the requested mode limits; use the wired controller")
                     if value == 0:
                         updated = plc[0] & ~2
                         if updated != plc[0]:
@@ -313,6 +326,8 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                         raise HomeAssistantError("DHW is not enabled in device configuration")
                     if address == 12 and not cfg211 & (1 << 3):
                         raise HomeAssistantError("Zone 2 is not configured")
+                    if address == 11 and plc[0] & 1:
+                        raise HomeAssistantError("Water target is not the active room control channel")
                     if address in (11, 12) and plc[5] & (1 << (12 if address == 11 else 13)):
                         raise HomeAssistantError("Manual water setpoint blocked while weather curve is enabled")
                     if value != plc[address]:
@@ -328,8 +343,11 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                             raise HomeAssistantError("Another CO control channel is enabled")
                         if plc[1] not in (1, 2, 3) or (plc[1] in (1, 3) and not cfg210 & (1 << 7)) or (plc[1] in (1, 2) and not cfg210 & (1 << 9)):
                             raise HomeAssistantError("Configured mode is not permitted")
-                    if address == 0 and position == 0 and value and plc[0] & 2:
-                        raise HomeAssistantError("Water control is already enabled")
+                    if address == 0 and position == 0 and value:
+                        if plc[0] & 0x000A:
+                            raise HomeAssistantError("Another water control channel is already enabled")
+                        if plc[1] not in (1, 2, 3) or (plc[1] in (1, 3) and not cfg210 & (1 << 7)) or (plc[1] in (1, 2) and not cfg210 & (1 << 9)):
+                            raise HomeAssistantError("Configured mode is not permitted")
                     if address == 5 and position == 13 and not cfg211 & (1 << 3):
                         raise HomeAssistantError("Zone 2 is not configured")
                     if address == 5 and position == 11 and not cfg210 & (1 << 12):
@@ -352,7 +370,7 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
             raise HomeAssistantError(f"Modbus command not confirmed; check device state: {err}") from err
         finally:
             # Release the I/O lock before the coordinator tries to refresh.
-            await self.async_request_refresh()
+            await self.async_refresh()
         return True
 
     async def async_write_register(self, address: int, value: int) -> bool:

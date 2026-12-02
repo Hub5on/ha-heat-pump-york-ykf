@@ -48,7 +48,7 @@ class YorkYKFSelect(CoordinatorEntity, SelectEntity):
 
     @property
     def available(self):
-        return super().available and self.coordinator.controls_enabled
+        return super().available and self.coordinator.controls_enabled and (self._key != "curve_zone2" or bool(self.coordinator.data.get("config_211", 0) & (1 << 3)))
 
     @property
     def current_option(self):

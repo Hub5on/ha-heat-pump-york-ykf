@@ -91,12 +91,12 @@ class YorkYKFClimate(CoordinatorEntity, ClimateEntity):
             return HVACAction.OFF
         data = self.coordinator.data
         # The compressor may be running for DHW or defrost, not zone 1.
-        if data.get("plc_power_flags", 0) & 4 or data.get("status_bits", 0) & 2:
+        if data.get("plc_power_flags", 0) & 0x000D or data.get("status_bits", 0) & 2:
             return None
         if data.get("compressor_running") is None:
             return None
         if not data["compressor_running"]:
-            return HVACAction.IDLE
+            return None if data.get("output_bits", 0) & 0x4007 else HVACAction.IDLE
         return {2: HVACAction.COOLING, 3: HVACAction.HEATING}.get(data.get("unit_mode"))
 
     @property
@@ -150,8 +150,10 @@ class YorkYKFDHWClimate(CoordinatorEntity, ClimateEntity):
 
     @property
     def hvac_mode(self):
-        if not self.coordinator.dhw_control_enabled:
+        if not self.coordinator.dhw_bit_confirmed:
             return None
+        if not self.coordinator.data.get("config_210", 0) & (1 << 15):
+            return HVACMode.OFF
         flags = self.coordinator.data.get("plc_power_flags", 0)
         return HVACMode.HEAT if (flags & (1 << 2)) else HVACMode.OFF
 

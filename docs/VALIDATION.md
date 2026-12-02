@@ -35,3 +35,5 @@ Source: Johnson Controls YORK YKF monoblock service manual, section 6 (Modbus), 
 - [ ] Check HACS/hassfest/pytest on the exact candidate commit. Do not publish a stable release until hardware and CI acceptance is complete.
 
 No safety limits, service parameters or frost-protection behavior should be overridden by this integration.
+
+Use Settings → Devices & services → York YKF → Download diagnostics to capture raw registers before/after a manual controller change. Diagnostic data excludes the gateway address and config entry metadata; review before sharing.
