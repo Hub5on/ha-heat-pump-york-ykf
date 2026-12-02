@@ -18,5 +18,17 @@
     "abort": {
       "already_configured": "To urządzenie jest już skonfigurowane"
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Bezpieczeństwo sterowania",
+        "description": "Najpierw porównaj odczyty ze sterownikiem. Potwierdź BIT2 wyłącznie po sprawdzeniu na własnym urządzeniu.",
+        "data": {
+          "enable_control": "Zezwól na zapis Modbus",
+          "confirm_dhw_bit2": "Potwierdzam, że BIT2 rejestru 0 steruje CWU"
+        }
+      }
+    }
   }
 }

@@ -1,3 +1,6 @@
+import math
+from homeassistant.exceptions import HomeAssistantError
+
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -51,10 +54,16 @@ class YorkYKFNumber(CoordinatorEntity, NumberEntity):
     def native_value(self):
         return self.coordinator.data.get(self._key)
 
+    @property
+    def native_min_value(self):
+        return self.coordinator.displayed_bounds(self._address, (self._attr_native_min_value, self._attr_native_max_value))[0]
+
+    @property
+    def native_max_value(self):
+        return self.coordinator.displayed_bounds(self._address, (self._attr_native_min_value, self._attr_native_max_value))[1]
+
     async def async_set_native_value(self, value: float) -> None:
-        if self._address == 3:
-            # Sterownik przechowuje temperaturę pokojową jako wartość * 2.
-            raw = int(round(float(value) * 2))
-        else:
-            raw = int(round(float(value)))
-        await self.coordinator.async_write_register(self._address, raw)
+        raw = float(value) * (2 if self._address == 3 else 1)
+        if not math.isfinite(raw) or not raw.is_integer():
+            raise HomeAssistantError("Invalid temperature step")
+        await self.coordinator.async_write_register(self._address, int(raw))

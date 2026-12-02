@@ -1,4 +1,5 @@
-import logging
+import math
+from homeassistant.exceptions import HomeAssistantError
 
 from homeassistant.components.climate import (
     ClimateEntity, HVACMode, HVACAction, ClimateEntityFeature,
@@ -25,7 +26,14 @@ MODE_TO_REGISTER = {
     HVACMode.HEAT: 3,
 }
 
-_LOGGER = logging.getLogger(__name__)
+def _whole_temperature(kwargs):
+    value = kwargs.get("temperature")
+    if value is None:
+        raise HomeAssistantError("Temperature is required")
+    value = float(value)
+    if not math.isfinite(value) or not value.is_integer():
+        raise HomeAssistantError("Temperature must be a whole number")
+    return int(value)
 
 
 async def async_setup_entry(
@@ -74,42 +82,45 @@ class YorkYKFClimate(CoordinatorEntity, ClimateEntity):
         flags = self.coordinator.data.get("plc_power_flags", 0)
         if not (flags & (1 << 1)):
             return HVACMode.OFF
-        return MODE_MAP.get(self.coordinator.data.get("unit_mode"), HVACMode.OFF)
+        return MODE_MAP.get(self.coordinator.data.get("plc_mode_setting"))
 
     @property
     def hvac_action(self):
         mode = self.hvac_mode
         if mode == HVACMode.OFF:
             return HVACAction.OFF
-        if not self.coordinator.data.get("compressor_running"):
+        data = self.coordinator.data
+        # The compressor may be running for DHW or defrost, not zone 1.
+        if data.get("plc_power_flags", 0) & 4 or data.get("status_bits", 0) & 2:
+            return None
+        if data.get("compressor_running") is None:
+            return None
+        if not data["compressor_running"]:
             return HVACAction.IDLE
-        if mode == HVACMode.COOL:
-            return HVACAction.COOLING
-        return HVACAction.HEATING
+        return {2: HVACAction.COOLING, 3: HVACAction.HEATING}.get(data.get("unit_mode"))
+
+    @property
+    def min_temp(self):
+        return self.coordinator.displayed_bounds(11, (5, 70))[0]
+
+    @property
+    def max_temp(self):
+        return self.coordinator.displayed_bounds(11, (5, 70))[1]
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
-        if hvac_mode == HVACMode.OFF:
-            await self.coordinator.async_write_bit(0, 1, False)
-            return
-
-        register_mode = MODE_TO_REGISTER.get(hvac_mode)
-        if register_mode is None:
-            return
-
-        # Najpierw tryb pracy, następnie zezwolenie na CO w strefie 1.
-        if await self.coordinator.async_write_register(1, register_mode):
-            await self.coordinator.async_write_bit(0, 1, True)
+        value = 0 if hvac_mode == HVACMode.OFF else MODE_TO_REGISTER.get(hvac_mode)
+        if value is None:
+            raise HomeAssistantError("Unsupported CO mode")
+        await self.coordinator.async_set_co_mode(value)
 
     async def async_set_temperature(self, **kwargs) -> None:
-        temperature = kwargs.get("temperature")
-        if temperature is None:
-            return
-        value = int(round(float(temperature)))
-        value = max(5, min(70, value))
-        await self.coordinator.async_write_register(11, value)
+        if kwargs.get("hvac_mode") not in (None, self.hvac_mode):
+            raise HomeAssistantError("Set the operating mode separately before setting temperature")
+        await self.coordinator.async_write_register(11, _whole_temperature(kwargs))
+
 
 class YorkYKFDHWClimate(CoordinatorEntity, ClimateEntity):
-    """Podgląd i nastawa temperatury CWU; przełączanie CWU pozostaje zablokowane."""
+    """DHW setpoint and explicitly verified enable bit."""
 
     _attr_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_hvac_modes = [HVACMode.OFF, HVACMode.HEAT]
@@ -139,31 +150,30 @@ class YorkYKFDHWClimate(CoordinatorEntity, ClimateEntity):
 
     @property
     def hvac_mode(self):
-        # BIT2 jest na razie tylko odczytywany. Nie zakładamy, że jego
-        # przypisanie do CWU jest potwierdzone dla każdej konfiguracji.
+        if not self.coordinator.dhw_control_enabled:
+            return None
         flags = self.coordinator.data.get("plc_power_flags", 0)
         return HVACMode.HEAT if (flags & (1 << 2)) else HVACMode.OFF
 
     @property
     def hvac_action(self):
-        # Sprężarka może pracować na potrzeby CO, więc jej stan nie potwierdza
-        # faktycznego grzania zasobnika CWU.
-        return HVACAction.OFF if self.hvac_mode == HVACMode.OFF else HVACAction.IDLE
+        # No verified circuit-specific feedback.
+        return HVACAction.OFF if self.hvac_mode == HVACMode.OFF else None
+
+    @property
+    def min_temp(self):
+        return self.coordinator.displayed_bounds(4, (20, 75))[0]
+
+    @property
+    def max_temp(self):
+        return self.coordinator.displayed_bounds(4, (20, 75))[1]
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
-        # Celowo nie zapisujemy BIT2, dopóki jego mapowanie nie zostanie
-        # potwierdzone. Dzięki temu przełącznik termostatu nie steruje
-        # przypadkowo drugą strefą CO.
-        _LOGGER.warning(
-            "Zmiana trybu CWU z Home Assistant jest zablokowana do czasu "
-            "potwierdzenia mapowania BIT2 rejestru PLC 40001."
-        )
+        if hvac_mode not in (HVACMode.OFF, HVACMode.HEAT):
+            raise HomeAssistantError("Unsupported DHW mode")
+        await self.coordinator.async_write_bit(0, 2, hvac_mode == HVACMode.HEAT)
 
     async def async_set_temperature(self, **kwargs) -> None:
-        temperature = kwargs.get("temperature")
-        if temperature is None:
-            return
-        value = int(round(float(temperature)))
-        value = max(20, min(75, value))
-        await self.coordinator.async_write_register(4, value)
-
+        if kwargs.get("hvac_mode") not in (None, self.hvac_mode):
+            raise HomeAssistantError("Set DHW mode separately")
+        await self.coordinator.async_write_register(4, _whole_temperature(kwargs))

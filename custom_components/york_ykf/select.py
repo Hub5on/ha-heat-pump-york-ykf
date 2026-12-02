@@ -1,3 +1,4 @@
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -23,9 +24,6 @@ async def async_setup_entry(
         YorkYKFSelect(coordinator, entry, "curve_zone1", "Krzywa klimatyczna strefy 1"),
         YorkYKFSelect(coordinator, entry, "curve_zone2", "Krzywa klimatyczna strefy 2"),
         YorkYKFSelect(coordinator, entry, "quiet_level", "Poziom trybu cichego"),
-        YorkYKFSelect(coordinator, entry, "force_water_heating", "Wymuszenie ogrzewania wody"),
-        YorkYKFSelect(coordinator, entry, "force_tbh", "Wymuszenie grzałki TBH"),
-        YorkYKFSelect(coordinator, entry, "force_ibh", "Wymuszenie grzałek IBH"),
     ])
 
 
@@ -47,6 +45,10 @@ class YorkYKFSelect(CoordinatorEntity, SelectEntity):
             self._attr_options = QUIET_OPTIONS
         else:
             self._attr_options = FORCE_OPTIONS
+
+    @property
+    def available(self):
+        return super().available and self.coordinator.controls_enabled
 
     @property
     def current_option(self):
@@ -72,6 +74,8 @@ class YorkYKFSelect(CoordinatorEntity, SelectEntity):
         }.get(value)
 
     async def async_select_option(self, option: str) -> None:
+        if option not in self.options:
+            raise HomeAssistantError("Invalid option")
         if self._key.startswith("curve_"):
             curve = int(option)
             bit_offset = 0 if self._key == "curve_zone1" else 8
@@ -82,10 +86,4 @@ class YorkYKFSelect(CoordinatorEntity, SelectEntity):
             await self.coordinator.async_write_bit(5, 7, option == "Poziom 2")
             return
 
-        value = FORCE_OPTIONS.index(option)
-        address = {
-            "force_water_heating": 7,
-            "force_tbh": 8,
-            "force_ibh": 9,
-        }[self._key]
-        await self.coordinator.async_write_register(address, value)
+        raise HomeAssistantError("Forced operation is not supported")

@@ -10,8 +10,7 @@ from .coordinator import YorkYKFCoordinator
 
 # Sterowanie bitami rejestru 0 (PLC:40001).
 # BIT0: strefa 1 – regulacja pokojowa; BIT1: strefa 1 – regulacja wodna.
-# Dokumentacja powtarza numer BIT2 dla strefy 2 i CWU; dla instalacji
-# jedn strefowej udostępniamy BIT2 jako CWU zgodnie z opisem tego bitu.
+# BIT2 requires explicit verification in integration options.
 POWER_SWITCHES = [
     (0, "Zasilanie strefy 1 – regulacja pokojowa", "zone1_room"),
     (1, "Zasilanie CO – strefa 1", "zone1_water"),
@@ -25,7 +24,6 @@ FUNCTION_SWITCHES = [
     (11, "Stała temperatura wody recyrkulacji", "constant_water_recirculation"),
     (10, "Tryb ECO", "eco_mode"),
     (6, "Tryb cichy", "quiet_mode"),
-    (4, "Dezynfekcja", "disinfection"),
 ]
 
 
@@ -62,6 +60,12 @@ class YorkYKFSwitch(CoordinatorEntity, SwitchEntity):
             "manufacturer": "York",
             "model": "YKF",
         }
+
+    @property
+    def available(self):
+        if self._address == 0 and self._bit == 2:
+            return super().available and self.coordinator.dhw_control_enabled
+        return super().available and self.coordinator.controls_enabled
 
     @property
     def is_on(self):
