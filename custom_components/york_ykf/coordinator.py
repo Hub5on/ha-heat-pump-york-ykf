@@ -39,7 +39,7 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
             name=DOMAIN,
             update_interval=timedelta(seconds=DEFAULT_SCAN_INTERVAL),
         )
-        self.client = AsyncModbusTcpClient(host=self.host, port=self.port, timeout=3, retries=0)
+        self.client = AsyncModbusTcpClient(host=self.host, port=self.port, timeout=5, retries=0)
 
     async def _ensure_connected(self) -> None:
         if not self.client.connected and not await self.client.connect():
@@ -47,11 +47,28 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
 
     async def _read_registers(self, address: int, count: int) -> list[int]:
         """Odczytaj blok rejestrów funkcją 03."""
-        result = await self.client.read_holding_registers(
-            address=address,
-            count=count,
-            device_id=self.slave,
-        )
+        # Retry FC03 only. Never set client-wide retries, which could replay writes.
+        for attempt in range(3):
+            try:
+                await self._ensure_connected()
+                await asyncio.sleep(0.1)
+                result = await self.client.read_holding_registers(
+                    address=address,
+                    count=count,
+                    device_id=self.slave,
+                )
+                break
+            except (ModbusException, OSError, TimeoutError, UpdateFailed) as err:
+                self.client.close()
+                if attempt == 2:
+                    raise UpdateFailed(
+                        f"Modbus read failed: address={address}, count={count}, attempts=3: {err}"
+                    ) from err
+                _LOGGER.debug(
+                    "Modbus read retry %s/2: address=%s count=%s: %s",
+                    attempt + 1, address, count, err,
+                )
+                await asyncio.sleep(0.5 * (attempt + 1))
         if result.isError():
             raise UpdateFailed(
                 f"Błąd odczytu Modbus, adres {address}, liczba {count}: {result}"
@@ -172,7 +189,7 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                 "wired_controller_version": reg(131),
                 "target_frequency": reg(132),
                 "dc_bus_current": reg(133),
-                "dc_bus_voltage": reg(134) / 10.0,
+                "dc_bus_voltage": reg(134) * 10.0,
                 "tf_module_temp": temp(135),
                 "calculated_t1s_zone1": temp(136),
                 "calculated_t1s_zone2": temp(137),
@@ -284,6 +301,8 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
     async def _command(self, kind, address, value, position=None):
         if not self.controls_enabled:
             raise HomeAssistantError("Control is disabled; enable it in integration options after checking the register map")
+        if not self.last_update_success:
+            raise HomeAssistantError("Latest telemetry update failed; control is blocked until communication recovers")
         try:
             async with self._io_lock:
                 await self._ensure_connected()

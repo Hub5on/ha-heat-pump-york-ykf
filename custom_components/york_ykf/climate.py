@@ -51,7 +51,7 @@ async def async_setup_entry(
 class YorkYKFClimate(CoordinatorEntity, ClimateEntity):
     """Sterowanie obiegiem CO strefy 1 przez rejestry sterownika."""
 
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_hvac_modes = [HVACMode.OFF, HVACMode.AUTO, HVACMode.COOL, HVACMode.HEAT]
     _attr_supported_features = ClimateEntityFeature.TARGET_TEMPERATURE
     _attr_min_temp = 5
@@ -70,11 +70,11 @@ class YorkYKFClimate(CoordinatorEntity, ClimateEntity):
         }
 
     @property
-    def current_temperature(self):
+    def native_current_temperature(self):
         return self.coordinator.data.get("water_out_temp")
 
     @property
-    def target_temperature(self):
+    def native_target_temperature(self):
         return self.coordinator.data.get("t1s_zone1")
 
     @property
@@ -122,7 +122,7 @@ class YorkYKFClimate(CoordinatorEntity, ClimateEntity):
 class YorkYKFDHWClimate(CoordinatorEntity, ClimateEntity):
     """DHW setpoint and explicitly verified enable bit."""
 
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_hvac_modes = [HVACMode.OFF, HVACMode.HEAT]
     _attr_supported_features = ClimateEntityFeature.TARGET_TEMPERATURE
     _attr_min_temp = 20
@@ -141,11 +141,11 @@ class YorkYKFDHWClimate(CoordinatorEntity, ClimateEntity):
         }
 
     @property
-    def current_temperature(self):
+    def native_current_temperature(self):
         return self.coordinator.data.get("dhw_temp_t5")
 
     @property
-    def target_temperature(self):
+    def native_target_temperature(self):
         return self.coordinator.data.get("dhw_setpoint")
 
     @property
@@ -179,3 +179,12 @@ class YorkYKFDHWClimate(CoordinatorEntity, ClimateEntity):
         if kwargs.get("hvac_mode") not in (None, self.hvac_mode):
             raise HomeAssistantError("Set DHW mode separately")
         await self.coordinator.async_write_register(4, _whole_temperature(kwargs))
+
+
+# Compatibility with HA versions before 2026.11. Do not register deprecated
+# overrides on newer versions, where the base class handles unit conversion.
+if not hasattr(ClimateEntity, "native_current_temperature"):
+    for entity_class in (YorkYKFClimate, YorkYKFDHWClimate):
+        entity_class._attr_temperature_unit = UnitOfTemperature.CELSIUS
+        entity_class.current_temperature = entity_class.native_current_temperature
+        entity_class.target_temperature = entity_class.native_target_temperature

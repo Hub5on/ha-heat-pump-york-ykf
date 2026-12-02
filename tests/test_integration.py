@@ -84,6 +84,7 @@ async def test_invalid_curve(address,shift,value):
 
 def fake_coordinator(enabled=True, confirm=False):
     c = object.__new__(YorkYKFCoordinator)
+    c.last_update_success = True
     c.entry = MagicMock(options={"enable_control":enabled,"confirm_dhw_bit2":confirm})
     c._io_lock = asyncio.Lock()
     c.client = MagicMock()
@@ -181,7 +182,7 @@ async def test_readback_accepts_delayed_update(monkeypatch):
 async def test_poll_decodes_signed_temperatures_and_scales():
     c,plc,limits = fake_coordinator()
     unit = [0] * 47
-    for address,value in {100:55,101:3,104:33,105:35,107:0xFFFF,111:25,115:45,120:37,121:255,134:3250,138:125,140:450,143:1,144:2,145:3,146:4}.items():
+    for address,value in {100:55,101:3,104:33,105:35,107:0xFFFF,111:25,115:45,120:37,121:255,134:37,138:125,140:450,143:1,144:2,145:3,146:4}.items():
         unit[address-100] = value
     async def read(address,count):
         return {0:plc,100:unit,200:limits,210:[(1<<15)|(1<<7),1<<1]}[address]
@@ -196,7 +197,7 @@ async def test_poll_decodes_signed_temperatures_and_scales():
     assert data["dhw_temp_t5"] == 45
     assert data["water_flow"] == 1.25
     assert data["hydraulic_module_power"] == 4.5
-    assert data["dc_bus_voltage"] == 325
+    assert data["dc_bus_voltage"] == 370
     assert data["electric_energy_counter_raw"] == 65538
     assert data["output_energy_counter_raw"] == 196612
 
@@ -239,3 +240,53 @@ async def test_readback_and_write_ack():
     response.isError.return_value = False
     await c._apply_locked(11,[40],[65535])
     c._verify_locked.assert_awaited_once_with(11,[40],[65535])
+
+
+@pytest.mark.asyncio
+async def test_transport_timeout_retries_only_read(monkeypatch):
+    from pymodbus.exceptions import ModbusException
+    c, _, _ = fake_coordinator()
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    c._read_registers = YorkYKFCoordinator._read_registers.__get__(c)
+    response = MagicMock(registers=[37])
+    response.isError.return_value = False
+    c.client.read_holding_registers = AsyncMock(side_effect=[ModbusException("timeout"), response])
+    assert await c._read_registers(134, 1) == [37]
+    assert c.client.read_holding_registers.await_count == 2
+    assert c.client.close.call_count == 1
+    assert c._ensure_connected.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_transport_timeout_reports_address(monkeypatch):
+    from pymodbus.exceptions import ModbusException
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+    c, _, _ = fake_coordinator()
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    c._read_registers = YorkYKFCoordinator._read_registers.__get__(c)
+    c.client.read_holding_registers = AsyncMock(side_effect=ModbusException("timeout"))
+    with pytest.raises(UpdateFailed, match="address=100, count=47, attempts=3"):
+        await c._read_registers(100, 47)
+    assert c.client.read_holding_registers.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_failed_telemetry_blocks_writes():
+    c, _, _ = fake_coordinator()
+    c.last_update_success = False
+    with pytest.raises(HomeAssistantError, match="Latest telemetry update failed"):
+        await c.async_write_register(11, 40)
+    c._apply_locked.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_write_timeout_not_replayed():
+    from pymodbus.exceptions import ModbusException
+    c, _, _ = fake_coordinator()
+    c._apply_locked = YorkYKFCoordinator._apply_locked.__get__(c)
+    c._verify_locked = AsyncMock()
+    c.client.write_register = AsyncMock(side_effect=ModbusException("timeout"))
+    with pytest.raises(ModbusException):
+        await c._apply_locked(11, [40], [65535])
+    c.client.write_register.assert_awaited_once()
+    c._verify_locked.assert_not_awaited()
