@@ -11,12 +11,14 @@ from .coordinator import YorkYKFCoordinator
 
 
 SENSORS = [
+    ("plc_mode_setting", "Tryb zadany sterownika (kod)", None, None),
+    ("unit_mode", "Tryb rzeczywisty jednostki (kod)", None, None),
     ("target_temp", "Temperatura zadana strefy 1", "°C", "temperature"),
     ("water_in_temp", "Temperatura wody wlot", "°C", "temperature"),
     ("water_out_temp", "Temperatura wody wylot", "°C", "temperature"),
     ("ambient_temp", "Temperatura zewnętrzna", "°C", "temperature"),
     ("compressor_frequency", "Częstotliwość sprężarki", "Hz", "frequency"),
-    ("fan_speed", "Prędkość wentylatora", "obr/min", None),
+    ("fan_speed", "Prędkość wentylatora", "rpm", None),
     ("pmv_opening", "Otwarcie zaworu PMV", None, None),
     ("t3_condenser_temp", "Temperatura skraplacza T3", "°C", "temperature"),
     ("compressor_discharge_temp", "Temperatura tłoczenia sprężarki", "°C", "temperature"),
@@ -35,7 +37,7 @@ SENSORS = [
     ("buffer_temp_tbt2", "Temperatura bufora Tbt2", "°C", "temperature"),
     ("compressor_runtime_hours", "Czas pracy sprężarki", "h", "duration"),
     ("unit_capacity_code", "Kod wydajności urządzenia", None, None),
-    ("current_error_code", "Kod błędu prądowego", None, None),
+    ("current_error_code", "Kod aktualnego błędu", None, None),
     ("error_code_1", "Kod błędu 1", None, None),
     ("error_code_2", "Kod błędu 2", None, None),
     ("error_code_3", "Kod błędu 3", None, None),
@@ -87,6 +89,7 @@ class YorkYKFSensor(CoordinatorEntity, SensorEntity):
         self._key = key
         self._attr_unique_id = f"{entry.entry_id}_{key}"
         self._attr_name = name
+        # Preserve existing entity IDs; use a valid rpm unit for new statistics.
         self._attr_native_unit_of_measurement = unit
         self._attr_device_info = {
             "identifiers": {(DOMAIN, entry.entry_id)},

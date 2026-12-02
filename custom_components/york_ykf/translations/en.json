@@ -18,5 +18,17 @@
     "abort": {
       "already_configured": "This device is already configured"
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Control safety",
+        "description": "Compare readings against the wired controller first. Confirm BIT2 only after verifying it on your own device.",
+        "data": {
+          "enable_control": "Enable Modbus writes",
+          "confirm_dhw_bit2": "I verified register 0 BIT2 controls DHW"
+        }
+      }
+    }
   }
 }

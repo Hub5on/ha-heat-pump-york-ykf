@@ -91,7 +91,7 @@ class YorkYKFBitSensor(CoordinatorEntity, BinarySensorEntity):
     @property
     def is_on(self):
         value = self.coordinator.data.get(self._key)
-        return bool(value is not None and (value & (1 << self._bit)))
+        return None if value is None else bool(value & (1 << self._bit))
 
 
 class YorkYKFCompressorRunningSensor(CoordinatorEntity, BinarySensorEntity):
@@ -111,4 +111,4 @@ class YorkYKFCompressorRunningSensor(CoordinatorEntity, BinarySensorEntity):
 
     @property
     def is_on(self):
-        return (self.coordinator.data.get("compressor_frequency") or 0) > 0
+        return self.coordinator.data.get("compressor_running")

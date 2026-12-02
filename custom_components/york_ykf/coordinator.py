@@ -3,6 +3,7 @@ import asyncio
 import logging
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -29,7 +30,8 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
         self.host = entry.data[CONF_HOST]
         self.port = entry.data.get(CONF_PORT, 8899)
         self.slave = entry.data.get(CONF_SLAVE, 1)
-        self._write_lock = asyncio.Lock()
+        self._io_lock = asyncio.Lock()
+        self.entry = entry
 
         super().__init__(
             hass,
@@ -37,7 +39,7 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
             name=DOMAIN,
             update_interval=timedelta(seconds=DEFAULT_SCAN_INTERVAL),
         )
-        self.client = AsyncModbusTcpClient(host=self.host, port=self.port)
+        self.client = AsyncModbusTcpClient(host=self.host, port=self.port, timeout=3, retries=0)
 
     async def _ensure_connected(self) -> None:
         if not self.client.connected and not await self.client.connect():
@@ -58,9 +60,15 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
             raise UpdateFailed(
                 f"Niepełna odpowiedź Modbus, adres {address}: oczekiwano {count} rejestrów"
             )
+        if any(type(v) is not int or not 0 <= v <= 0xFFFF for v in result.registers):
+            raise UpdateFailed(f"Invalid Modbus register data at {address}")
         return list(result.registers)
 
     async def _async_update_data(self) -> dict:
+        async with self._io_lock:
+            return await self._poll_locked()
+
+    async def _poll_locked(self) -> dict:
         try:
             await self._ensure_connected()
 
@@ -68,6 +76,7 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
             unit = await self._read_registers(UNIT_READ_START, UNIT_READ_COUNT)
             # Rejestry 210–211: możliwości i konfiguracja czujników.
             config = await self._read_registers(210, 2)
+            limits = await self._read_registers(200, 9)
 
             def reg(address: int) -> int:
                 return unit[address - UNIT_READ_START]
@@ -78,8 +87,12 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                 # 0x00FF pozostaje znacznikiem braku czujnika dla tej mapy.
                 if raw == 0x00FF:
                     return None
-                return float(_signed_register(raw))
+                value = _signed_register(raw)
+                # Reject implausible values without treating -1°C as missing.
+                return float(value) if -80 <= value <= 180 else None
 
+            if limits[0] >> 8 != 0x07:
+                raise UpdateFailed("Unrecognised device type; expected an air-to-water heat pump")
             cfg210, cfg211 = config
             tbt1_enabled = bool(cfg211 & (1 << 1))
             tbt2_enabled = bool(cfg211 & (1 << 12))
@@ -102,7 +115,7 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
             raw_ta = temp(114)
 
             data = {
-                "power": 1 if (plc[0] & 0x0007) else 0,
+                "power": 1 if (plc[0] & 0x000F) else 0,
                 "mode": reg(101),
                 "target_temp": float(t1s_zone1),
                 "water_in_temp": temp(104),
@@ -127,8 +140,8 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                 "t1s_zone2": float(t1s_zone2),
 
                 # Parametry jednostki 100–146.
-                "compressor_frequency": reg(100),
-                "compressor_running": reg(100) > 0,
+                "compressor_frequency": None if reg(100) == 0xFFFF else reg(100),
+                "compressor_running": None if reg(100) == 0xFFFF else reg(100) > 0,
                 "unit_mode": reg(101),
                 "fan_speed": reg(102),
                 "pmv_opening": reg(103),
@@ -140,7 +153,7 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                 "t2_liquid_temp": temp(112),
                 "t2b_gas_temp": temp(113),
                 "room_temp_ta": raw_ta if ta_supported else None,
-                "dhw_temp_t5": temp(115),
+                "dhw_temp_t5": temp(115) if cfg210 & (1 << 15) else None,
                 "high_pressure": reg(116),
                 "low_pressure": reg(117),
                 "outdoor_current": reg(118),
@@ -184,6 +197,8 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                 "t1b_enabled": t1b_enabled,
                 "ta_supported": ta_supported,
 
+                "device_type": limits[0],
+                "raw_limit_registers": limits,
                 "raw_plc_registers": plc,
                 "raw_unit_registers": unit,
             }
@@ -199,108 +214,186 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
         except UpdateFailed:
             raise
         except (ModbusException, OSError) as err:
+            self.client.close()
             raise UpdateFailed(f"Błąd komunikacji Modbus: {err}") from err
         except Exception as err:
             raise UpdateFailed(f"Nieoczekiwany błąd York YKF: {err}") from err
 
-    async def async_write_register(self, address: int, value: int) -> bool:
-        """Zapis pojedynczego rejestru sterownika przewodowego 0–12."""
-        if not 0 <= address <= 12:
-            _LOGGER.error("Odrzucono zapis do niedozwolonego rejestru %s", address)
-            return False
-        if not 0 <= value <= 0xFFFF:
-            _LOGGER.error("Odrzucono wartość poza zakresem 16-bitowym: %s", value)
-            return False
+    @property
+    def controls_enabled(self) -> bool:
+        """Explicit opt-in; existing installations are also read-only by default."""
+        return self.entry.options.get("enable_control", False)
 
-        async with self._write_lock:
-            try:
+    @property
+    def dhw_control_enabled(self) -> bool:
+        return self.controls_enabled and self.dhw_bit_confirmed
+
+    @property
+    def dhw_bit_confirmed(self) -> bool:
+        return self.entry.options.get("confirm_dhw_bit2", False)
+
+    @staticmethod
+    def temperature_bounds(address: int, plc: list[int], limits: list[int]):
+        """Decode device-provided bounds; reject invalid or ambiguous limits."""
+        if address == 3:
+            low, high, floor, ceiling = limits[6], limits[5], 34, 60
+        elif address == 4:
+            low, high, floor, ceiling = limits[8], limits[7], 20, 75
+        elif address in (11, 12):
+            shift = 0 if address == 11 else 8
+            mode = plc[1]
+            if mode not in (2, 3):
+                return None
+            lo_idx, hi_idx = (2, 1) if mode == 2 else (4, 3)
+            low = (limits[lo_idx] >> shift) & 255
+            high = (limits[hi_idx] >> shift) & 255
+            floor, ceiling = (5, 25) if mode == 2 else (22, 70)
+        else:
+            return None
+        return (low, high) if floor <= low <= high <= ceiling else None
+
+    def displayed_bounds(self, address: int, fallback: tuple):
+        data = self.data or {}
+        plc, limits = data.get("raw_plc_registers"), data.get("raw_limit_registers")
+        bounds = self.temperature_bounds(address, plc, limits) if plc and limits else None
+        if bounds is None:
+            return fallback
+        return tuple(v / 2 for v in bounds) if address == 3 else bounds
+
+    async def _verify_locked(self, address: int, values: list[int], masks: list[int]):
+        # Acknowledgement alone is not proof that the controller applied a write.
+        # Retry only reads, never the command itself.
+        for delay in (0.25, 0.5, 1.0):
+            await asyncio.sleep(delay)
+            actual = await self._read_registers(address, len(values))
+            if all((a & m) == (v & m) for a, v, m in zip(actual, values, masks)):
+                return
+        raise HomeAssistantError(
+            f"Modbus write not confirmed at register {address}; check the wired controller"
+        )
+
+    async def _apply_locked(self, address: int, values: list[int], masks: list[int]):
+        if len(values) == 1:
+            result = await self.client.write_register(address=address, value=values[0], device_id=self.slave)
+        else:
+            result = await self.client.write_registers(address=address, values=values, device_id=self.slave)
+        if result.isError():
+            raise HomeAssistantError(f"Modbus rejected write at register {address}: {result}")
+        await self._verify_locked(address, values, masks)
+
+    async def _command(self, kind, address, value, position=None):
+        if not self.controls_enabled:
+            raise HomeAssistantError("Control is disabled; enable it in integration options after checking the register map")
+        try:
+            async with self._io_lock:
                 await self._ensure_connected()
-                result = await self.client.write_register(
-                    address=address,
-                    value=value,
-                    device_id=self.slave,
-                )
-                if result.isError():
-                    _LOGGER.error("Błąd zapisu rejestru %s: %s", address, result)
-                    return False
-            except Exception as err:
-                _LOGGER.error("Błąd zapisu rejestru %s: %s", address, err)
-                return False
-
-        await self.async_request_refresh()
+                plc = await self._read_registers(0, 13)
+                limits = await self._read_registers(200, 9)
+                cfg210, cfg211 = await self._read_registers(210, 2)
+                if limits[0] >> 8 != 0x07:
+                    raise HomeAssistantError("Unrecognised device type; writes blocked")
+                if kind == "mode":
+                    # The operating mode is shared between zones.
+                    if value != 0 and plc[0] & 0x0009:
+                        raise HomeAssistantError("Another CO control channel is enabled; use the wired controller")
+                    if value in (1, 3) and not cfg210 & (1 << 7):
+                        raise HomeAssistantError("Heating is not enabled in device configuration")
+                    if value in (1, 2) and not cfg210 & (1 << 9):
+                        raise HomeAssistantError("Cooling is not enabled in device configuration")
+                    if value in (2, 3) and value != plc[1] and not plc[5] & (1 << 12):
+                        # A mode change can make the old manual water target invalid.
+                        proposed = plc.copy()
+                        proposed[1] = value
+                        bounds = self.temperature_bounds(11, proposed, limits)
+                        if bounds is None or not bounds[0] <= plc[11] <= bounds[1]:
+                            raise HomeAssistantError("Current water target is outside the requested mode limits; use the wired controller")
+                    if value == 0:
+                        updated = plc[0] & ~2
+                        if updated != plc[0]:
+                            await self._apply_locked(0, [updated], [2])
+                    else:
+                        updated = plc[0] | 2
+                        if updated != plc[0] or value != plc[1]:
+                            # FC16 avoids separate mode/enable commands. No FC06 fallback.
+                            await self._apply_locked(0, [updated, value], [2, 0xFFFF])
+                elif kind == "register":
+                    bounds = self.temperature_bounds(address, plc, limits)
+                    if bounds is None or not bounds[0] <= value <= bounds[1]:
+                        raise HomeAssistantError(f"Temperature outside verified device bounds (register {address}, bounds {bounds})")
+                    if address == 3 and not cfg210 & (1 << 4):
+                        raise HomeAssistantError("Room temperature control is not configured")
+                    if address == 4 and not cfg210 & (1 << 15):
+                        raise HomeAssistantError("DHW is not enabled in device configuration")
+                    if address == 12 and not cfg211 & (1 << 3):
+                        raise HomeAssistantError("Zone 2 is not configured")
+                    if address == 11 and plc[0] & 1:
+                        raise HomeAssistantError("Water target is not the active room control channel")
+                    if address in (11, 12) and plc[5] & (1 << (12 if address == 11 else 13)):
+                        raise HomeAssistantError("Manual water setpoint blocked while weather curve is enabled")
+                    if value != plc[address]:
+                        await self._apply_locked(address, [value], [0xFFFF])
+                elif kind == "bit":
+                    if address == 0 and position == 2:
+                        if not self.dhw_control_enabled or not cfg210 & (1 << 15):
+                            raise HomeAssistantError("DHW BIT2 mapping must be confirmed and DHW enabled before control")
+                    if address == 0 and position == 0 and not cfg210 & (1 << 4):
+                        raise HomeAssistantError("Room control is not configured")
+                    if address == 0 and position == 1 and value:
+                        if plc[0] & 0x0009:
+                            raise HomeAssistantError("Another CO control channel is enabled")
+                        if plc[1] not in (1, 2, 3) or (plc[1] in (1, 3) and not cfg210 & (1 << 7)) or (plc[1] in (1, 2) and not cfg210 & (1 << 9)):
+                            raise HomeAssistantError("Configured mode is not permitted")
+                    if address == 0 and position == 0 and value:
+                        if plc[0] & 0x000A:
+                            raise HomeAssistantError("Another water control channel is already enabled")
+                        if plc[1] not in (1, 2, 3) or (plc[1] in (1, 3) and not cfg210 & (1 << 7)) or (plc[1] in (1, 2) and not cfg210 & (1 << 9)):
+                            raise HomeAssistantError("Configured mode is not permitted")
+                    if address == 5 and position == 13 and not cfg211 & (1 << 3):
+                        raise HomeAssistantError("Zone 2 is not configured")
+                    if address == 5 and position == 11 and not cfg210 & (1 << 12):
+                        raise HomeAssistantError("DHW circulation pump is not supported")
+                    mask = 1 << position
+                    updated = (plc[address] | mask) if value else (plc[address] & ~mask)
+                    if updated != plc[address]:
+                        await self._apply_locked(address, [updated], [mask])
+                elif kind == "byte":
+                    if position == 8 and not cfg211 & (1 << 3):
+                        raise HomeAssistantError("Zone 2 is not configured")
+                    mask = 255 << position
+                    updated = (plc[address] & ~mask) | (value << position)
+                    if updated != plc[address]:
+                        await self._apply_locked(address, [updated], [mask])
+        except HomeAssistantError:
+            raise
+        except Exception as err:
+            self.client.close()
+            raise HomeAssistantError(f"Modbus command not confirmed; check device state: {err}") from err
+        finally:
+            # Release the I/O lock before the coordinator tries to refresh.
+            await self.async_refresh()
         return True
+
+    async def async_write_register(self, address: int, value: int) -> bool:
+        if address not in (3, 4, 11, 12) or type(value) is not int or not 0 <= value <= 0xFFFF:
+            raise HomeAssistantError("Register or value is not permitted")
+        return await self._command("register", address, value)
 
     async def async_write_bit(self, address: int, bit: int, enabled: bool) -> bool:
-        """Bezpieczny zapis bitu z zachowaniem pozostałych bitów rejestru."""
-        if not 0 <= address <= 12 or not 0 <= bit <= 15:
-            _LOGGER.error("Odrzucono zapis bitu: rejestr=%s bit=%s", address, bit)
-            return False
-
-        async with self._write_lock:
-            try:
-                await self._ensure_connected()
-                read_result = await self.client.read_holding_registers(
-                    address=address,
-                    count=1,
-                    device_id=self.slave,
-                )
-                if read_result.isError() or not read_result.registers:
-                    _LOGGER.error("Nie można odczytać rejestru %s przed zapisem", address)
-                    return False
-
-                current = read_result.registers[0]
-                mask = 1 << bit
-                updated = (current | mask) if enabled else (current & ~mask)
-
-                write_result = await self.client.write_register(
-                    address=address,
-                    value=updated,
-                    device_id=self.slave,
-                )
-                if write_result.isError():
-                    _LOGGER.error("Błąd zapisu bitu %s rejestru %s", bit, address)
-                    return False
-            except Exception as err:
-                _LOGGER.error(
-                    "Błąd zmiany bitu %s rejestru %s: %s", bit, address, err
-                )
-                return False
-
-        await self.async_request_refresh()
-        return True
+        if (address, bit) not in {(0, 0), (0, 1), (0, 2), (5, 6), (5, 7), (5, 10), (5, 11), (5, 12), (5, 13)} or type(enabled) is not bool:
+            raise HomeAssistantError("Bit write is not permitted")
+        return await self._command("bit", address, enabled, bit)
 
     async def async_write_byte(self, address: int, shift: int, value: int) -> bool:
-        """Zmień jeden bajt rejestru PLC, zachowując drugi bajt."""
-        if not 0 <= address <= 12 or shift not in (0, 8) or not 0 <= value <= 0xFF:
-            _LOGGER.error("Odrzucono zapis bajtu: address=%s shift=%s value=%s", address, shift, value)
-            return False
+        if address != 6 or shift not in (0, 8) or type(value) is not int or not 1 <= value <= 9:
+            raise HomeAssistantError("Curve write is not permitted")
+        return await self._command("byte", address, value, shift)
 
-        async with self._write_lock:
-            try:
-                await self._ensure_connected()
-                read_result = await self.client.read_holding_registers(
-                    address=address, count=1, device_id=self.slave
-                )
-                if read_result.isError() or not read_result.registers:
-                    _LOGGER.error("Nie można odczytać rejestru %s przed zapisem bajtu", address)
-                    return False
-                current = read_result.registers[0]
-                mask = 0xFF << shift
-                updated = (current & ~mask) | (value << shift)
-                write_result = await self.client.write_register(
-                    address=address, value=updated, device_id=self.slave
-                )
-                if write_result.isError():
-                    _LOGGER.error("Błąd zapisu bajtu rejestru %s", address)
-                    return False
-            except Exception as err:
-                _LOGGER.error("Błąd zapisu bajtu rejestru %s: %s", address, err)
-                return False
-
-        await self.async_request_refresh()
-        return True
+    async def async_set_co_mode(self, mode: int):
+        if type(mode) is not int or mode not in (0, 1, 2, 3):
+            raise HomeAssistantError("Unsupported CO mode")
+        return await self._command("mode", 0, mode)
 
     async def async_shutdown(self) -> None:
-        """Zamknij połączenie Modbus."""
-        if self.client.connected:
+        await super().async_shutdown()
+        async with self._io_lock:
             self.client.close()

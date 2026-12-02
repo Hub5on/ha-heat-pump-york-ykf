@@ -53,34 +53,189 @@ def test_signed_register_conversion(raw, expected):
     assert _signed_register(raw) == expected
 
 
-@pytest.mark.asyncio
-async def test_write_register_rejects_addresses_outside_controller_range():
-    coordinator = object.__new__(YorkYKFCoordinator)
-    assert await coordinator.async_write_register(-1, 1) is False
-    assert await coordinator.async_write_register(13, 1) is False
+from unittest.mock import AsyncMock, MagicMock
+from homeassistant.exceptions import HomeAssistantError
+import asyncio
 
 
 @pytest.mark.asyncio
-async def test_write_register_rejects_values_outside_uint16_range():
+@pytest.mark.parametrize("address,value", [(-1,1),(13,1),(10,1),(0,1),(11,-1),(11,65536),(11,25.5),(7,1),(8,1),(9,1)])
+async def test_invalid_register(address,value):
     coordinator = object.__new__(YorkYKFCoordinator)
-    assert await coordinator.async_write_register(0, -1) is False
-    assert await coordinator.async_write_register(0, 0x10000) is False
+    with pytest.raises(HomeAssistantError):
+        await coordinator.async_write_register(address,value)
 
 
 @pytest.mark.asyncio
-async def test_write_bit_rejects_invalid_address_or_bit():
+@pytest.mark.parametrize("address,bit", [(0,16),(5,4),(10,0),(0,3),(5,8)])
+async def test_invalid_bit(address,bit):
     coordinator = object.__new__(YorkYKFCoordinator)
-    assert await coordinator.async_write_bit(-1, 0, True) is False
-    assert await coordinator.async_write_bit(13, 0, True) is False
-    assert await coordinator.async_write_bit(0, -1, True) is False
-    assert await coordinator.async_write_bit(0, 16, True) is False
+    with pytest.raises(HomeAssistantError):
+        await coordinator.async_write_bit(address,bit,True)
 
 
 @pytest.mark.asyncio
-async def test_write_byte_rejects_invalid_arguments():
+@pytest.mark.parametrize("address,shift,value", [(0,0,1),(6,4,1),(6,8,0),(6,0,10)])
+async def test_invalid_curve(address,shift,value):
     coordinator = object.__new__(YorkYKFCoordinator)
-    assert await coordinator.async_write_byte(-1, 0, 1) is False
-    assert await coordinator.async_write_byte(13, 0, 1) is False
-    assert await coordinator.async_write_byte(0, 4, 1) is False
-    assert await coordinator.async_write_byte(0, 0, -1) is False
-    assert await coordinator.async_write_byte(0, 0, 256) is False
+    with pytest.raises(HomeAssistantError):
+        await coordinator.async_write_byte(address,shift,value)
+
+
+def fake_coordinator(enabled=True, confirm=False):
+    c = object.__new__(YorkYKFCoordinator)
+    c.entry = MagicMock(options={"enable_control":enabled,"confirm_dhw_bit2":confirm})
+    c._io_lock = asyncio.Lock()
+    c.client = MagicMock()
+    c.slave = 1
+    c._ensure_connected = AsyncMock()
+    c.async_refresh = AsyncMock()
+    c._apply_locked = AsyncMock()
+    plc = [4,3,0,42,45,0,0x0403,0,0,0,0,38,38]
+    limits = [0x0712,0x1919,0x0505,0x3737,0x1616,60,34,60,40]
+    async def read(address,count):
+        return {0:plc,200:limits,210:[(1<<15)|(1<<7)|(1<<9)|(1<<4),1<<3]}[address]
+    c._read_registers = AsyncMock(side_effect=read)
+    return c,plc,limits
+
+
+@pytest.mark.asyncio
+async def test_default_read_only():
+    c,_,_ = fake_coordinator(False)
+    with pytest.raises(HomeAssistantError):
+        await c.async_write_register(11,38)
+    c._apply_locked.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_dhw_requires_explicit_confirmation():
+    c,_,_ = fake_coordinator()
+    with pytest.raises(HomeAssistantError):
+        await c.async_write_bit(0,2,False)
+    c._apply_locked.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_co_mode_preserves_dhw():
+    c,_,_ = fake_coordinator()
+    await c.async_set_co_mode(3)
+    c._apply_locked.assert_awaited_once_with(0,[6,3],[2,65535])
+
+
+@pytest.mark.asyncio
+async def test_dhw_write_preserves_co():
+    c,plc,_ = fake_coordinator(confirm=True)
+    plc[0] = 6
+    await c.async_write_bit(0,2,False)
+    c._apply_locked.assert_awaited_once_with(0,[2],[4])
+
+
+@pytest.mark.asyncio
+async def test_curve_preserves_other_zone():
+    c,_,_ = fake_coordinator()
+    await c.async_write_byte(6,0,9)
+    c._apply_locked.assert_awaited_once_with(6,[0x0409],[255])
+
+
+@pytest.mark.asyncio
+async def test_reject_out_of_bounds_or_weather_curve():
+    c,plc,_ = fake_coordinator()
+    with pytest.raises(HomeAssistantError):
+        await c.async_write_register(11,70)
+    plc[5] = 1<<12
+    with pytest.raises(HomeAssistantError):
+        await c.async_write_register(11,40)
+    c._apply_locked.assert_not_awaited()
+
+
+def test_mode_specific_bounds():
+    c,plc,limits = fake_coordinator()
+    assert c.temperature_bounds(11,plc,limits) == (22,55)
+    plc[1] = 2
+    assert c.temperature_bounds(11,plc,limits) == (5,25)
+    plc[1] = 1
+    assert c.temperature_bounds(11,plc,limits) is None
+    assert c.temperature_bounds(3,plc,limits) == (34,60)
+    assert c.temperature_bounds(4,plc,limits) == (40,60)
+
+
+@pytest.mark.asyncio
+async def test_readback_rejects_mismatch(monkeypatch):
+    c,_,_ = fake_coordinator()
+    monkeypatch.setattr(asyncio,"sleep",AsyncMock())
+    c._read_registers = AsyncMock(return_value=[0])
+    with pytest.raises(HomeAssistantError):
+        await c._verify_locked(0,[2],[2])
+    assert c._read_registers.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_readback_accepts_delayed_update(monkeypatch):
+    c,_,_ = fake_coordinator()
+    monkeypatch.setattr(asyncio,"sleep",AsyncMock())
+    c._read_registers = AsyncMock(side_effect=[[4],[6]])
+    await c._verify_locked(0,[2],[2])
+    assert c._read_registers.await_count == 2
+
+@pytest.mark.asyncio
+async def test_poll_decodes_signed_temperatures_and_scales():
+    c,plc,limits = fake_coordinator()
+    unit = [0] * 47
+    for address,value in {100:55,101:3,104:33,105:35,107:0xFFFF,111:25,115:45,120:37,121:255,134:3250,138:125,140:450,143:1,144:2,145:3,146:4}.items():
+        unit[address-100] = value
+    async def read(address,count):
+        return {0:plc,100:unit,200:limits,210:[(1<<15)|(1<<7),1<<1]}[address]
+    c._read_registers = AsyncMock(side_effect=read)
+    data = await c._async_update_data()
+    assert data["ambient_temp"] == -1
+    assert data["compressor_running"] is True
+    assert data["room_air_setpoint"] == 21
+    assert data["buffer_temp_tbt1"] == 37
+    assert data["buffer_temp_tbt2"] is None
+    assert data["t1b_temp"] is None
+    assert data["dhw_temp_t5"] == 45
+    assert data["water_flow"] == 1.25
+    assert data["hydraulic_module_power"] == 4.5
+    assert data["dc_bus_voltage"] == 325
+    assert data["electric_energy_counter_raw"] == 65538
+    assert data["output_energy_counter_raw"] == 196612
+
+
+@pytest.mark.asyncio
+async def test_short_read_and_invalid_words():
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+    c,_,_ = fake_coordinator()
+    c._read_registers = YorkYKFCoordinator._read_registers.__get__(c)
+    response = MagicMock()
+    response.isError.return_value = False
+    response.registers = [0]
+    c.client.read_holding_registers = AsyncMock(return_value=response)
+    with pytest.raises(UpdateFailed):
+        await c._read_registers(100,2)
+    response.registers = [0,65536]
+    with pytest.raises(UpdateFailed):
+        await c._read_registers(100,2)
+
+
+@pytest.mark.asyncio
+async def test_mode_change_rejects_incompatible_existing_target():
+    c,_,_ = fake_coordinator()
+    with pytest.raises(HomeAssistantError):
+        await c.async_set_co_mode(2)
+    c._apply_locked.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_readback_and_write_ack():
+    c,_,_ = fake_coordinator()
+    c._apply_locked = YorkYKFCoordinator._apply_locked.__get__(c)
+    c._verify_locked = AsyncMock()
+    response = MagicMock()
+    response.isError.return_value = True
+    c.client.write_register = AsyncMock(return_value=response)
+    with pytest.raises(HomeAssistantError):
+        await c._apply_locked(11,[40],[65535])
+    c._verify_locked.assert_not_awaited()
+    response.isError.return_value = False
+    await c._apply_locked(11,[40],[65535])
+    c._verify_locked.assert_awaited_once_with(11,[40],[65535])
