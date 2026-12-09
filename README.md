@@ -28,7 +28,7 @@ Configure host, TCP port (default 8899) and Modbus Unit ID (default 1; match the
 
 ### Refresh settings
 
-In integration options, set control settings (5–60 s, default 5), operating data (5–120 s, default 15) and configuration (30–600 s, default 60). Timing depends on the gateway. A command checks fresh settings and limits, reads back the complete settings block and publishes confirmed settings without a full telemetry refresh. T1 is hidden by default; enable its unverified register reading only if useful. Register 132 remains in diagnostics, not as a frequency entity. Existing unique IDs are retained except the obsolete frequency entity; remove it from dashboards manually. Communication counters are included in diagnostics.
+In integration options, set control settings (5–60 s, default 5), operating data (5–120 s, default 15) and configuration (30–600 s, default 60). Timing depends on the gateway. A command checks fresh settings and limits, reads back the complete settings block and publishes confirmed settings without a full telemetry refresh. T1 is hidden by default; enable its unverified register reading only if useful. Register 132 remains in diagnostics, not as a frequency entity. Existing unique IDs are retained except the obsolete frequency entity; remove it from dashboards manually. Communication counters are included in diagnostics and optional diagnostic entities (disabled by default). A connectivity sensor reports the last successful refresh/recovery. Readback permits up to five reads with bounded delays for slow controllers; no write replay.
 
 ### Troubleshooting
 
@@ -60,7 +60,7 @@ Podaj host bramki, port TCP (domyślnie 8899) i Unit ID (domyślnie 1; zgodny ze
 
 ### Odświeżanie
 
-W opcjach integracji ustaw odczyt nastaw (5–60 s, domyślnie 5), parametrów pracy (5–120 s, domyślnie 15) oraz konfiguracji (30–600 s, domyślnie 60). Czas zależy od bramki. Po zapisie odczytywany jest pełny blok nastaw, a potwierdzony stan publikowany bez oczekiwania na telemetrię. T1 domyślnie ukryty; opcja pozwala wyświetlić niezweryfikowany odczyt. Rejestr 132 pozostaje w diagnostyce, bez encji częstotliwości. Dotychczasowe unique_id zachowane poza usuniętą częstotliwością; usuń stare wskazanie z kart ręcznie. Statystyki komunikacji dostępne w diagnostyce.
+W opcjach integracji ustaw odczyt nastaw (5–60 s, domyślnie 5), parametrów pracy (5–120 s, domyślnie 15) oraz konfiguracji (30–600 s, domyślnie 60). Czas zależy od bramki. Po zapisie odczytywany jest pełny blok nastaw, a potwierdzony stan publikowany bez oczekiwania na telemetrię. T1 domyślnie ukryty; opcja pozwala wyświetlić niezweryfikowany odczyt. Rejestr 132 pozostaje w diagnostyce, bez encji częstotliwości. Dotychczasowe unique_id zachowane poza usuniętą częstotliwością; usuń stare wskazanie z kart ręcznie. Statystyki komunikacji dostępne w diagnostyce i opcjonalnych encjach diagnostycznych (domyślnie wyłączonych). Sensor połączenia pokazuje stan ostatniego odczytu/odzyskiwania. Odczyt potwierdzający może wykonać do pięciu prób z przerwami; bez ponawiania zapisu.
 
 ### Problemy
 

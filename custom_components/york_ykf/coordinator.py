@@ -37,6 +37,7 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
         self.entry = entry
         self.intervals = poll_intervals(entry.options)
         self._block_times = {}
+        self._needs_recovery = False
         self.communication = {
             "read_retries": 0, "read_failures": 0, "command_failures": 0,
             "last_response_ms": None, "last_success_utc": None,
@@ -108,7 +109,7 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
 
             previous = self.data or {}
             # A failed poll forces a complete recovery poll.
-            force = not self.last_update_success or not previous
+            force = self._needs_recovery or not self.last_update_success or not previous
             now = monotonic()
 
             def due(key, interval):
@@ -131,6 +132,7 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                 times["config"] = monotonic()
             data = self._decode(plc, unit, config, limits)
             self._block_times = times
+            self._needs_recovery = False
             return data
         except UpdateFailed:
             raise
@@ -318,7 +320,7 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
     async def _verify_locked(self, address: int, values: list[int], masks: list[int]):
         # Acknowledgement alone is not proof that the controller applied a write.
         # Retry only reads, never the command itself.
-        for delay in (0.25, 0.5, 1.0):
+        for delay in (0.25, 0.5, 1.0, 2.0, 2.0):
             await asyncio.sleep(delay)
             plc = await self._read_registers(PLC_READ_START, PLC_READ_COUNT)
             actual = plc[address:address + len(values)]
@@ -340,12 +342,14 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
     async def _command(self, kind, address, value, position=None):
         if not self.controls_enabled:
             raise HomeAssistantError("Control is disabled; enable it in integration options after checking the register map")
-        if not self.last_update_success:
+        if self._needs_recovery or not self.last_update_success:
             raise HomeAssistantError("Latest telemetry update failed; control is blocked until communication recovers")
+        attempted = False
         try:
             async with self._io_lock:
-                if not self.last_update_success:
+                if self._needs_recovery or not self.last_update_success:
                     raise HomeAssistantError("Latest telemetry update failed; control is blocked until communication recovers")
+                attempted = True
                 await self._ensure_connected()
                 plc = await self._read_registers(0, 13)
                 limits = await self._read_registers(200, 9)
@@ -430,7 +434,9 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                 self.async_set_updated_data(data)
         except Exception as err:
             self.communication["command_failures"] += 1
-            self._block_times.clear()
+            if attempted:
+                self._needs_recovery = True
+                self._block_times.clear()
             if not isinstance(err, HomeAssistantError):
                 self.client.close()
             # Read-only recovery after an ambiguous command; never replay a write.

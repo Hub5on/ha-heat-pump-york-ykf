@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from homeassistant.components.sensor import (
     SensorEntity, SensorDeviceClass, SensorStateClass,
 )
@@ -76,10 +78,21 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator: YorkYKFCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities(
+    entities = [
         YorkYKFSensor(coordinator, entry, key, name, unit, kind)
         for key, name, unit, kind in SENSORS
+    ]
+    entities.extend(
+        YorkYKFCommunicationSensor(coordinator, entry, key, name, unit, kind)
+        for key, name, unit, kind in (
+            ("last_response_ms", "Czas odpowiedzi Modbus", "ms", "duration"),
+            ("read_retries", "Ponowione odczyty Modbus", None, None),
+            ("read_failures", "Błędy odczytu Modbus", None, None),
+            ("command_failures", "Nieudane polecenia Modbus", None, None),
+            ("last_success_utc", "Ostatni udany odczyt Modbus", None, "timestamp"),
+        )
     )
+    async_add_entities(entities)
 
 
 class YorkYKFSensor(CoordinatorEntity, SensorEntity):
@@ -123,3 +136,29 @@ class YorkYKFSensor(CoordinatorEntity, SensorEntity):
         if self._key == "electric_energy_kwh":
             return data.get("electric_energy_counter_raw")
         return data.get(self._key)
+
+
+class YorkYKFCommunicationSensor(YorkYKFSensor):
+    """Session communication diagnostics, not equipment counters."""
+
+    def __init__(self, coordinator, entry, key, name, unit, kind):
+        super().__init__(coordinator, entry, "communication_" + key, name, unit, None)
+        self._metric = key
+        self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        self._attr_entity_registry_enabled_default = False
+        if kind == "timestamp":
+            self._attr_device_class = SensorDeviceClass.TIMESTAMP
+        elif kind == "duration":
+            self._attr_device_class = SensorDeviceClass.DURATION
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+
+    @property
+    def available(self):
+        return True
+
+    @property
+    def native_value(self):
+        value = self.coordinator.communication.get(self._metric)
+        if self._metric == "last_success_utc" and value:
+            return datetime.fromisoformat(value)
+        return value

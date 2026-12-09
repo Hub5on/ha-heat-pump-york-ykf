@@ -87,6 +87,7 @@ def fake_coordinator(enabled=True, confirm=False):
     c.last_update_success = True
     c.intervals = {"control_interval": 5, "telemetry_interval": 15, "configuration_interval": 60}
     c._block_times = {}
+    c._needs_recovery = False
     c.communication = {"read_retries": 0, "read_failures": 0, "command_failures": 0, "last_response_ms": None, "last_success_utc": None}
     c.data = {"raw_unit_registers": [0] * 47}
     c.async_set_updated_data = MagicMock()
@@ -176,7 +177,7 @@ async def test_readback_rejects_mismatch(monkeypatch):
     c._read_registers = AsyncMock(return_value=[0] * 13)
     with pytest.raises(HomeAssistantError):
         await c._verify_locked(0,[2],[2])
-    assert c._read_registers.await_count == 3
+    assert c._read_registers.await_count == 5
 
 
 @pytest.mark.asyncio
@@ -357,3 +358,16 @@ def test_poll_options_validation():
     assert poll_intervals({}) == {"control_interval": 5, "telemetry_interval": 15, "configuration_interval": 60}
     assert poll_intervals({"control_interval": 1, "telemetry_interval": 30})["control_interval"] == 5
     assert poll_intervals({"telemetry_interval": 30})["telemetry_interval"] == 30
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_write_blocks_until_full_recovery():
+    c, _, _ = fake_coordinator()
+    c._apply_locked.side_effect = HomeAssistantError("unconfirmed")
+    with pytest.raises(HomeAssistantError, match="unconfirmed"):
+        await c.async_write_register(11, 40)
+    assert c._needs_recovery
+    c.async_set_updated_data.assert_not_called()
+    with pytest.raises(HomeAssistantError, match="communication recovers"):
+        await c.async_write_register(11, 41)
+    assert c._apply_locked.await_count == 1
