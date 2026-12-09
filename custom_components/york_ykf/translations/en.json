@@ -26,7 +26,11 @@
         "description": "Compare readings against the wired controller first. Confirm BIT2 only after verifying it on your own device.",
         "data": {
           "enable_control": "Enable Modbus writes",
-          "confirm_dhw_bit2": "I verified register 0 BIT2 controls DHW"
+          "confirm_dhw_bit2": "I verified register 0 BIT2 controls DHW",
+          "control_interval": "Control settings refresh (s)",
+          "telemetry_interval": "Operating data refresh (s)",
+          "configuration_interval": "Configuration and limits refresh (s)",
+          "show_unverified_t1": "Show unverified T1 reading"
         }
       }
     }

@@ -26,7 +26,11 @@
         "description": "Najpierw porównaj odczyty ze sterownikiem. Potwierdź BIT2 wyłącznie po sprawdzeniu na własnym urządzeniu.",
         "data": {
           "enable_control": "Zezwól na zapis Modbus",
-          "confirm_dhw_bit2": "Potwierdzam, że BIT2 rejestru 0 steruje CWU"
+          "confirm_dhw_bit2": "Potwierdzam, że BIT2 rejestru 0 steruje CWU",
+          "control_interval": "Odświeżanie nastaw i sterowania (s)",
+          "telemetry_interval": "Odświeżanie parametrów pracy (s)",
+          "configuration_interval": "Odświeżanie konfiguracji i limitów (s)",
+          "show_unverified_t1": "Pokazuj niezweryfikowany odczyt T1"
         }
       }
     }

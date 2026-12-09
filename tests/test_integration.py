@@ -85,14 +85,24 @@ async def test_invalid_curve(address,shift,value):
 def fake_coordinator(enabled=True, confirm=False):
     c = object.__new__(YorkYKFCoordinator)
     c.last_update_success = True
+    c.intervals = {"control_interval": 5, "telemetry_interval": 15, "configuration_interval": 60}
+    c._block_times = {}
+    c._needs_recovery = False
+    c.communication = {"read_retries": 0, "read_failures": 0, "command_failures": 0, "last_response_ms": None, "last_success_utc": None}
+    c.data = {"raw_unit_registers": [0] * 47}
+    c.async_set_updated_data = MagicMock()
     c.entry = MagicMock(options={"enable_control":enabled,"confirm_dhw_bit2":confirm})
     c._io_lock = asyncio.Lock()
     c.client = MagicMock()
     c.slave = 1
     c._ensure_connected = AsyncMock()
     c.async_refresh = AsyncMock()
-    c._apply_locked = AsyncMock()
     plc = [4,3,0,42,45,0,0x0403,0,0,0,0,38,38]
+    async def apply(address, values, masks):
+        confirmed = plc.copy()
+        confirmed[address:address + len(values)] = values
+        return confirmed
+    c._apply_locked = AsyncMock(side_effect=apply)
     limits = [0x0712,0x1919,0x0505,0x3737,0x1616,60,34,60,40]
     async def read(address,count):
         return {0:plc,200:limits,210:[(1<<15)|(1<<7)|(1<<9)|(1<<4),1<<3]}[address]
@@ -164,17 +174,17 @@ def test_mode_specific_bounds():
 async def test_readback_rejects_mismatch(monkeypatch):
     c,_,_ = fake_coordinator()
     monkeypatch.setattr(asyncio,"sleep",AsyncMock())
-    c._read_registers = AsyncMock(return_value=[0])
+    c._read_registers = AsyncMock(return_value=[0] * 13)
     with pytest.raises(HomeAssistantError):
         await c._verify_locked(0,[2],[2])
-    assert c._read_registers.await_count == 3
+    assert c._read_registers.await_count == 5
 
 
 @pytest.mark.asyncio
 async def test_readback_accepts_delayed_update(monkeypatch):
     c,_,_ = fake_coordinator()
     monkeypatch.setattr(asyncio,"sleep",AsyncMock())
-    c._read_registers = AsyncMock(side_effect=[[4],[6]])
+    c._read_registers = AsyncMock(side_effect=[[4] + [0] * 12, [6] + [0] * 12])
     await c._verify_locked(0,[2],[2])
     assert c._read_registers.await_count == 2
 
@@ -187,6 +197,7 @@ async def test_poll_decodes_signed_temperatures_and_scales():
     async def read(address,count):
         return {0:plc,100:unit,200:limits,210:[(1<<15)|(1<<7),1<<1]}[address]
     c._read_registers = AsyncMock(side_effect=read)
+    c.data = None
     data = await c._async_update_data()
     assert data["ambient_temp"] == -1
     assert data["compressor_running"] is True
@@ -290,3 +301,73 @@ async def test_write_timeout_not_replayed():
         await c._apply_locked(11, [40], [65535])
     c.client.write_register.assert_awaited_once()
     c._verify_locked.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_command_publishes_confirmed_settings_without_full_poll():
+    c, _, _ = fake_coordinator()
+    await c.async_write_register(11, 40)
+    published = c.async_set_updated_data.call_args.args[0]
+    assert published["target_temp"] == 40
+    assert published["t1s_zone1"] == 40
+    assert published["raw_plc_registers"][11] == 40
+    c.async_refresh.assert_not_awaited()
+    assert "unit" not in c._block_times
+
+
+@pytest.mark.asyncio
+async def test_poll_only_due_blocks(monkeypatch):
+    from custom_components.york_ykf import coordinator as module
+    c, plc, limits = fake_coordinator()
+    c.data = None
+    clock = [100.0]
+    monkeypatch.setattr(module, "monotonic", lambda: clock[0])
+    blocks = {0: plc, 100: [0]*47, 200: limits, 210: [1<<7, 0]}
+    c._read_registers = AsyncMock(side_effect=lambda address, count: blocks[address])
+    c.data = await c._async_update_data()
+    assert c._read_registers.await_count == 4
+    c._read_registers.reset_mock()
+    clock[0] += 5
+    c.data = await c._async_update_data()
+    c._read_registers.assert_awaited_once_with(0, 13)
+    c._read_registers.reset_mock()
+    clock[0] += 10
+    c.data = await c._async_update_data()
+    assert [call.args[0] for call in c._read_registers.await_args_list] == [0,100]
+    c._read_registers.reset_mock()
+    c.last_update_success = False
+    await c._async_update_data()
+    assert c._read_registers.await_count == 4
+
+
+def test_t1_optional_and_t5_configuration_filter():
+    c, plc, limits = fake_coordinator()
+    unit = [0]*47
+    unit[10], unit[15] = 38, 25
+    data = c._decode(plc, unit, [0,0], limits)
+    assert data["t1_water_out_temp"] is None
+    assert data["dhw_temp_t5"] is None
+    c.entry.options["show_unverified_t1"] = True
+    data = c._decode(plc, unit, [1<<15,0], limits)
+    assert data["t1_water_out_temp"] == 38
+    assert data["dhw_temp_t5"] == 25
+
+
+def test_poll_options_validation():
+    from custom_components.york_ykf.const import poll_intervals
+    assert poll_intervals({}) == {"control_interval": 5, "telemetry_interval": 15, "configuration_interval": 60}
+    assert poll_intervals({"control_interval": 1, "telemetry_interval": 30})["control_interval"] == 5
+    assert poll_intervals({"telemetry_interval": 30})["telemetry_interval"] == 30
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_write_blocks_until_full_recovery():
+    c, _, _ = fake_coordinator()
+    c._apply_locked.side_effect = HomeAssistantError("unconfirmed")
+    with pytest.raises(HomeAssistantError, match="unconfirmed"):
+        await c.async_write_register(11, 40)
+    assert c._needs_recovery
+    c.async_set_updated_data.assert_not_called()
+    with pytest.raises(HomeAssistantError, match="communication recovers"):
+        await c.async_write_register(11, 41)
+    assert c._apply_locked.await_count == 1

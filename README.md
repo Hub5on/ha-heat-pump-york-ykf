@@ -2,7 +2,7 @@
 
 [English](#english) | [Polski](#polski)
 
-**0.4.0-beta.2 — validation release, not a stable release.**
+**0.4.0-beta.3 — validation release, not a stable release.**
 
 ## English
 
@@ -23,8 +23,12 @@ Configure host, TCP port (default 8899) and Modbus Unit ID (default 1; match the
 - Writes are verified by readback, not merely the acknowledgement. On failure check actual state; the command may have reached the device. Readback does not establish physical heater/valve operation. A local lock cannot prevent concurrent changes made via the wired controller or another Modbus client. Avoid competing writers.
 - Forced heater overrides and disinfection writes are deliberately removed from the supported control surface pending hardware validation. Existing registry entries for removed entities may need manual cleanup. Do not bypass built-in protection, thermostat, or installer settings.
 - CO action can be unknown during possible DHW operation or defrost. Output bits are controller signals rather than proof of physical pump/valve movement.
-- Energy counters remain raw (no assumed units). Temperature sentinel/encoding behavior and physical data still require verification by firmware/model.
+- Electrical energy is also exposed in kWh (confirmed against one YKF controller); raw counters remain available. Thermal energy remains raw until its unit and reset behavior are verified. Temperature sentinel/encoding behavior and physical data still require verification by firmware/model.
 - Polls require registers 0–12, 100–146, 200–208, 210–211. Unsupported maps are not silently accepted as a supported device. This is a beta for the documented monoblock family, not universal York compatibility.
+
+### Refresh settings
+
+In integration options, set control settings (5–60 s, default 5), operating data (5–120 s, default 15) and configuration (30–600 s, default 60). Timing depends on the gateway. A command checks fresh settings and limits, reads back the complete settings block and publishes confirmed settings without a full telemetry refresh. T1 is hidden by default; enable its unverified register reading only if useful. Register 132 remains in diagnostics, not as a frequency entity. Existing unique IDs are retained except the obsolete frequency entity; remove it from dashboards manually. Communication counters are included in diagnostics and optional diagnostic entities (disabled by default). A connectivity sensor reports the last successful refresh/recovery. Readback permits up to five reads with bounded delays for slow controllers; no write replay.
 
 ### Troubleshooting
 
@@ -51,8 +55,12 @@ Podaj host bramki, port TCP (domyślnie 8899) i Unit ID (domyślnie 1; zgodny ze
 - Każdy zapis wymaga odczytu kontrolnego. Błąd nie oznacza, że urządzenie na pewno nie otrzymało komendy. Sprawdź stan na panelu. Blokada w HA nie zapobiega równoczesnej zmianie przez panel lub innego klienta Modbus.
 - Wymuszenia grzałek i zapis dezynfekcji są wyłączone do czasu testów sprzętowych. Stare encje mogą wymagać usunięcia z rejestru HA. Nie omijaj zabezpieczeń urządzenia.
 - Akcja CO może być nieznana podczas możliwego grzania CWU lub odszraniania. Wyjścia sterownika nie są potwierdzeniem fizycznej pracy pompy lub zaworu.
-- Liczniki energii są surowe, bez zgadywania jednostek. Kodowanie temperatur i wartości zastępcze należy potwierdzić na danym firmware.
+- Energia elektryczna jest również dostępna w kWh (potwierdzona na jednym sterowniku YKF); surowe liczniki pozostają dostępne. Energia cieplna pozostaje surowa do potwierdzenia jednostki i resetów. Kodowanie temperatur i wartości zastępcze należy potwierdzić na danym firmware.
 - Odczyt wymaga rejestrów 0–12, 100–146, 200–208 i 210–211. Wersja beta dotyczy udokumentowanej rodziny monoblok, a nie wszystkich modeli York.
+
+### Odświeżanie
+
+W opcjach integracji ustaw odczyt nastaw (5–60 s, domyślnie 5), parametrów pracy (5–120 s, domyślnie 15) oraz konfiguracji (30–600 s, domyślnie 60). Czas zależy od bramki. Po zapisie odczytywany jest pełny blok nastaw, a potwierdzony stan publikowany bez oczekiwania na telemetrię. T1 domyślnie ukryty; opcja pozwala wyświetlić niezweryfikowany odczyt. Rejestr 132 pozostaje w diagnostyce, bez encji częstotliwości. Dotychczasowe unique_id zachowane poza usuniętą częstotliwością; usuń stare wskazanie z kart ręcznie. Statystyki komunikacji dostępne w diagnostyce i opcjonalnych encjach diagnostycznych (domyślnie wyłączonych). Sensor połączenia pokazuje stan ostatniego odczytu/odzyskiwania. Odczyt potwierdzający może wykonać do pięciu prób z przerwami; bez ponawiania zapisu.
 
 ### Problemy
 

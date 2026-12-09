@@ -3,6 +3,7 @@ from homeassistant.components.binary_sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -64,7 +65,12 @@ async def async_setup_entry(
         )
         for bit, name, device_class in OUTPUT_BITS
     )
+    entities.extend(
+        YorkYKFBitSensor(coordinator, entry, "function_settings", bit, name, None)
+        for bit, name in ((6, "Status: Tryb cichy"), (10, "Status: Tryb ECO"))
+    )
     entities.append(YorkYKFCompressorRunningSensor(coordinator, entry))
+    entities.append(YorkYKFConnectionSensor(coordinator, entry))
     async_add_entities(entities)
 
 
@@ -112,3 +118,23 @@ class YorkYKFCompressorRunningSensor(CoordinatorEntity, BinarySensorEntity):
     @property
     def is_on(self):
         return self.coordinator.data.get("compressor_running")
+
+
+class YorkYKFConnectionSensor(YorkYKFCompressorRunningSensor):
+    """Last successful coordinator refresh, not a TCP socket heartbeat."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_communication_connected"
+        self._attr_name = "Komunikacja Modbus"
+        self._attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+
+    @property
+    def available(self):
+        return True
+
+    @property
+    def is_on(self):
+        return self.coordinator.last_update_success and not self.coordinator._needs_recovery

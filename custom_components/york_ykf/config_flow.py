@@ -5,7 +5,7 @@ from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import callback
 from pymodbus.client import AsyncModbusTcpClient
 
-from .const import DOMAIN, DEFAULT_PORT, DEFAULT_SLAVE, CONF_SLAVE
+from .const import DOMAIN, DEFAULT_PORT, DEFAULT_SLAVE, CONF_SLAVE, POLL_OPTIONS, poll_intervals
 
 STEP_USER_DATA_SCHEMA = vol.Schema({
     vol.Required(CONF_HOST): vol.All(str, vol.Strip, vol.Length(min=1)),
@@ -63,4 +63,10 @@ class YorkYKFOptionsFlow(config_entries.OptionsFlow):
         return self.async_show_form(step_id="init", data_schema=vol.Schema({
             vol.Required("enable_control", default=self.config_entry.options.get("enable_control", False)): bool,
             vol.Required("confirm_dhw_bit2", default=self.config_entry.options.get("confirm_dhw_bit2", False)): bool,
+            vol.Required("show_unverified_t1", default=self.config_entry.options.get("show_unverified_t1", False)): bool,
+            **{
+                vol.Required(key, default=poll_intervals(self.config_entry.options)[key]):
+                    vol.All(vol.Coerce(int), vol.Range(min=low, max=high))
+                for key, (_, low, high) in POLL_OPTIONS.items()
+            },
         }))
