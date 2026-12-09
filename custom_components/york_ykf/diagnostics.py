@@ -9,6 +9,8 @@ async def async_get_config_entry_diagnostics(hass, config_entry):
         "last_update_success": coordinator.last_update_success,
         "controls_enabled": coordinator.controls_enabled,
         "dhw_bit_confirmed": coordinator.dhw_bit_confirmed,
+        "poll_intervals": coordinator.intervals,
+        "communication": dict(coordinator.communication),
         "registers": {
             "0_12": data.get("raw_plc_registers"),
             "100_146": data.get("raw_unit_registers"),

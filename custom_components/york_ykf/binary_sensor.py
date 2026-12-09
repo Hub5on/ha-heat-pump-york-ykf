@@ -64,6 +64,10 @@ async def async_setup_entry(
         )
         for bit, name, device_class in OUTPUT_BITS
     )
+    entities.extend(
+        YorkYKFBitSensor(coordinator, entry, "function_settings", bit, name, None)
+        for bit, name in ((6, "Status: Tryb cichy"), (10, "Status: Tryb ECO"))
+    )
     entities.append(YorkYKFCompressorRunningSensor(coordinator, entry))
     async_add_entities(entities)
 

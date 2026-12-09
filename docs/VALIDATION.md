@@ -18,7 +18,7 @@ Source: Johnson Controls YORK YKF monoblock service manual, section 6 (Modbus), 
 | 200 | Device type | high byte 0x07 required for writes |
 | 201–208 | Device temperature limits | Verify byte order and actual min/max |
 | 210–211 | Capability bits | Never write; check against installation |
-| 143–146 | Energy words | Raw only; validate units, word order and reset behavior |
+| 143–146 | Energy words | Electrical kWh matched panel (788); thermal unit and reset behavior still to verify |
 
 ## Hardware acceptance checklist (not yet executed)
 
@@ -37,3 +37,7 @@ Source: Johnson Controls YORK YKF monoblock service manual, section 6 (Modbus), 
 No safety limits, service parameters or frost-protection behavior should be overridden by this integration.
 
 Use Settings → Devices & services → York YKF → Download diagnostics to capture raw registers before/after a manual controller change. Diagnostic data excludes the gateway address and config entry metadata; review before sharing.
+
+## Field evidence, 2026-12-09
+
+One YKF installation: CO setpoint and quiet-mode on/off reached the wired panel; HA indication lagged. 12 controller output states agreed in the observed heating snapshot. T5 showed 25 °C with sensor physically disconnected (retain configuration filtering, never reject 25 globally). T1 panel blank while register 110 read 38 °C: no verified capability bit; hide by default, optional raw display. Register 132 not a verified Hz reading; retain raw diagnostics. Electrical counter 788 matched 788 kWh on panel; thermal counter 2783→2784 still lacks independent unit/reset confirmation. CO off/on, modes, ECO, curve, quiet level and DHW writes remain untested. Beta.3 requires new hardware acceptance.

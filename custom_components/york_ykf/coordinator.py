@@ -1,6 +1,9 @@
 from datetime import timedelta
 import asyncio
 import logging
+from datetime import datetime, timezone
+from math import gcd
+from time import monotonic
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -11,7 +14,7 @@ from pymodbus.client import AsyncModbusTcpClient
 from pymodbus.exceptions import ModbusException
 
 from .const import (
-    DOMAIN, DEFAULT_SCAN_INTERVAL, CONF_HOST, CONF_PORT, CONF_SLAVE,
+    DOMAIN, poll_intervals, CONF_HOST, CONF_PORT, CONF_SLAVE,
     PLC_READ_START, PLC_READ_COUNT, UNIT_READ_START, UNIT_READ_COUNT,
 )
 
@@ -32,12 +35,18 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
         self.slave = entry.data.get(CONF_SLAVE, 1)
         self._io_lock = asyncio.Lock()
         self.entry = entry
+        self.intervals = poll_intervals(entry.options)
+        self._block_times = {}
+        self.communication = {
+            "read_retries": 0, "read_failures": 0, "command_failures": 0,
+            "last_response_ms": None, "last_success_utc": None,
+        }
 
         super().__init__(
             hass,
             _LOGGER,
             name=DOMAIN,
-            update_interval=timedelta(seconds=DEFAULT_SCAN_INTERVAL),
+            update_interval=timedelta(seconds=gcd(*self.intervals.values())),
         )
         self.client = AsyncModbusTcpClient(host=self.host, port=self.port, timeout=5, retries=0)
 
@@ -52,6 +61,7 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
             try:
                 await self._ensure_connected()
                 await asyncio.sleep(0.1)
+                started = monotonic()
                 result = await self.client.read_holding_registers(
                     address=address,
                     count=count,
@@ -61,24 +71,31 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
             except (ModbusException, OSError, TimeoutError, UpdateFailed) as err:
                 self.client.close()
                 if attempt == 2:
+                    self.communication["read_failures"] += 1
                     raise UpdateFailed(
                         f"Modbus read failed: address={address}, count={count}, attempts=3: {err}"
                     ) from err
+                self.communication["read_retries"] += 1
                 _LOGGER.debug(
                     "Modbus read retry %s/2: address=%s count=%s: %s",
                     attempt + 1, address, count, err,
                 )
                 await asyncio.sleep(0.5 * (attempt + 1))
         if result.isError():
+            self.communication["read_failures"] += 1
             raise UpdateFailed(
                 f"Błąd odczytu Modbus, adres {address}, liczba {count}: {result}"
             )
         if not hasattr(result, "registers") or len(result.registers) != count:
+            self.communication["read_failures"] += 1
             raise UpdateFailed(
                 f"Niepełna odpowiedź Modbus, adres {address}: oczekiwano {count} rejestrów"
             )
         if any(type(v) is not int or not 0 <= v <= 0xFFFF for v in result.registers):
+            self.communication["read_failures"] += 1
             raise UpdateFailed(f"Invalid Modbus register data at {address}")
+        self.communication["last_response_ms"] = round((monotonic() - started) * 1000, 1)
+        self.communication["last_success_utc"] = datetime.now(timezone.utc).isoformat()
         return list(result.registers)
 
     async def _async_update_data(self) -> dict:
@@ -89,145 +106,32 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
         try:
             await self._ensure_connected()
 
-            plc = await self._read_registers(PLC_READ_START, PLC_READ_COUNT)
-            unit = await self._read_registers(UNIT_READ_START, UNIT_READ_COUNT)
-            # Rejestry 210–211: możliwości i konfiguracja czujników.
-            config = await self._read_registers(210, 2)
-            limits = await self._read_registers(200, 9)
+            previous = self.data or {}
+            # A failed poll forces a complete recovery poll.
+            force = not self.last_update_success or not previous
+            now = monotonic()
 
-            def reg(address: int) -> int:
-                return unit[address - UNIT_READ_START]
+            def due(key, interval):
+                return force or now - self._block_times.get(key, float("-inf")) >= self.intervals[interval]
 
-            def temp(address: int):
-                raw = reg(address)
-                # 0xFFFF jest prawidłową wartością -1°C w kodzie U2.
-                # 0x00FF pozostaje znacznikiem braku czujnika dla tej mapy.
-                if raw == 0x00FF:
-                    return None
-                value = _signed_register(raw)
-                # Reject implausible values without treating -1°C as missing.
-                return float(value) if -80 <= value <= 180 else None
-
-            if limits[0] >> 8 != 0x07:
-                raise UpdateFailed("Unrecognised device type; expected an air-to-water heat pump")
-            cfg210, cfg211 = config
-            tbt1_enabled = bool(cfg211 & (1 << 1))
-            tbt2_enabled = bool(cfg211 & (1 << 12))
-            solar_enabled = bool(cfg211 & (1 << 9))
-            t1b_enabled = bool(cfg211 & (1 << 6))
-            ta_supported = bool(cfg210 & (1 << 4))
-
-            # Rejestr 2: nastawy T1S w dwóch bajtach.
-            target_zone1 = plc[2] & 0x00FF
-            target_zone2 = (plc[2] >> 8) & 0x00FF
-
-            # Rejestry 11/12 są osobnymi nastawami stref 1/2.
-            t1s_zone1 = plc[11]
-            t1s_zone2 = plc[12]
-
-            raw_tbt1 = temp(120)
-            raw_tbt2 = temp(121)
-            raw_solar = temp(141)
-            raw_t1b = temp(111)
-            raw_ta = temp(114)
-
-            data = {
-                "power": 1 if (plc[0] & 0x000F) else 0,
-                "mode": reg(101),
-                "target_temp": float(t1s_zone1),
-                "water_in_temp": temp(104),
-                "water_out_temp": temp(105),
-                "ambient_temp": temp(107),
-
-                # Rejestry sterownika przewodowego 0–12.
-                "plc_power_flags": plc[0],
-                "plc_mode_setting": plc[1],
-                "plc_t1s_zone1_packed": target_zone1,
-                "plc_t1s_zone2_packed": target_zone2,
-                "room_air_setpoint_raw": plc[3],
-                "room_air_setpoint": plc[3] / 2.0,
-                "dhw_setpoint": float(plc[4]),
-                "function_settings": plc[5],
-                "climate_curve_zone1": plc[6] & 0x00FF,
-                "climate_curve_zone2": (plc[6] >> 8) & 0x00FF,
-                "forced_water_heating": plc[7],
-                "forced_tbh": plc[8],
-                "forced_ibh1": plc[9],
-                "t1s_zone1": float(t1s_zone1),
-                "t1s_zone2": float(t1s_zone2),
-
-                # Parametry jednostki 100–146.
-                "compressor_frequency": None if reg(100) == 0xFFFF else reg(100),
-                "compressor_running": None if reg(100) == 0xFFFF else reg(100) > 0,
-                "unit_mode": reg(101),
-                "fan_speed": reg(102),
-                "pmv_opening": reg(103),
-                "t3_condenser_temp": temp(106),
-                "compressor_discharge_temp": temp(108),
-                "compressor_return_air_temp": temp(109),
-                "t1_water_out_temp": temp(110),
-                "t1b_temp": raw_t1b if t1b_enabled else None,
-                "t2_liquid_temp": temp(112),
-                "t2b_gas_temp": temp(113),
-                "room_temp_ta": raw_ta if ta_supported else None,
-                "dhw_temp_t5": temp(115) if cfg210 & (1 << 15) else None,
-                "high_pressure": reg(116),
-                "low_pressure": reg(117),
-                "outdoor_current": reg(118),
-                "outdoor_voltage": reg(119),
-                "buffer_temp_tbt1": raw_tbt1 if tbt1_enabled else None,
-                "buffer_temp_tbt2": raw_tbt2 if tbt2_enabled else None,
-                "compressor_runtime_hours": reg(122),
-                "unit_capacity_code": reg(123),
-                "current_error_code": reg(124),
-                "error_code_1": reg(125),
-                "error_code_2": reg(126),
-                "error_code_3": reg(127),
-                "status_bits": reg(128),
-                "output_bits": reg(129),
-                "hydraulic_software_version": reg(130),
-                "wired_controller_version": reg(131),
-                "target_frequency": reg(132),
-                "dc_bus_current": reg(133),
-                "dc_bus_voltage": reg(134) * 10.0,
-                "tf_module_temp": temp(135),
-                "calculated_t1s_zone1": temp(136),
-                "calculated_t1s_zone2": temp(137),
-                "water_flow": reg(138) / 100.0,
-                "outdoor_current_limit_scheme": reg(139),
-                "hydraulic_module_power": reg(140) / 100.0,
-                "solar_temp": raw_solar if solar_enabled else None,
-                "parallel_units_status": reg(142),
-                "electric_energy_high": reg(143),
-                "electric_energy_low": reg(144),
-                "output_energy_high": reg(145),
-                "output_energy_low": reg(146),
-                "electric_energy_counter_raw": (reg(143) << 16) | reg(144),
-                "output_energy_counter_raw": (reg(145) << 16) | reg(146),
-
-                # Konfiguracja czujników.
-                "config_210": cfg210,
-                "config_211": cfg211,
-                "tbt1_enabled": tbt1_enabled,
-                "tbt2_enabled": tbt2_enabled,
-                "solar_enabled": solar_enabled,
-                "t1b_enabled": t1b_enabled,
-                "ta_supported": ta_supported,
-
-                "device_type": limits[0],
-                "raw_limit_registers": limits,
-                "raw_plc_registers": plc,
-                "raw_unit_registers": unit,
-            }
-
-            _LOGGER.debug(
-                "York YKF: PLC=%s UNIT=%s CONFIG210_211=%s",
-                list(enumerate(plc, start=PLC_READ_START)),
-                list(enumerate(unit, start=UNIT_READ_START)),
-                list(enumerate(config, start=210)),
-            )
+            plc = previous.get("raw_plc_registers")
+            unit = previous.get("raw_unit_registers")
+            limits = previous.get("raw_limit_registers")
+            config = [previous.get("config_210"), previous.get("config_211")]
+            times = dict(self._block_times)
+            if plc is None or due("plc", "control_interval"):
+                plc = await self._read_registers(PLC_READ_START, PLC_READ_COUNT)
+                times["plc"] = monotonic()
+            if unit is None or due("unit", "telemetry_interval"):
+                unit = await self._read_registers(UNIT_READ_START, UNIT_READ_COUNT)
+                times["unit"] = monotonic()
+            if limits is None or due("config", "configuration_interval"):
+                config = await self._read_registers(210, 2)
+                limits = await self._read_registers(200, 9)
+                times["config"] = monotonic()
+            data = self._decode(plc, unit, config, limits)
+            self._block_times = times
             return data
-
         except UpdateFailed:
             raise
         except (ModbusException, OSError) as err:
@@ -235,6 +139,140 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
             raise UpdateFailed(f"Błąd komunikacji Modbus: {err}") from err
         except Exception as err:
             raise UpdateFailed(f"Nieoczekiwany błąd York YKF: {err}") from err
+
+    def _decode(self, plc, unit, config, limits):
+        def reg(address: int) -> int:
+            return unit[address - UNIT_READ_START]
+
+        def temp(address: int):
+            raw = reg(address)
+            # 0xFFFF jest prawidłową wartością -1°C w kodzie U2.
+            # 0x00FF pozostaje znacznikiem braku czujnika dla tej mapy.
+            if raw == 0x00FF:
+                return None
+            value = _signed_register(raw)
+            # Reject implausible values without treating -1°C as missing.
+            return float(value) if -80 <= value <= 180 else None
+
+        if limits[0] >> 8 != 0x07:
+            raise UpdateFailed("Unrecognised device type; expected an air-to-water heat pump")
+        cfg210, cfg211 = config
+        tbt1_enabled = bool(cfg211 & (1 << 1))
+        tbt2_enabled = bool(cfg211 & (1 << 12))
+        solar_enabled = bool(cfg211 & (1 << 9))
+        t1b_enabled = bool(cfg211 & (1 << 6))
+        ta_supported = bool(cfg210 & (1 << 4))
+
+        # Rejestr 2: nastawy T1S w dwóch bajtach.
+        target_zone1 = plc[2] & 0x00FF
+        target_zone2 = (plc[2] >> 8) & 0x00FF
+
+        # Rejestry 11/12 są osobnymi nastawami stref 1/2.
+        t1s_zone1 = plc[11]
+        t1s_zone2 = plc[12]
+
+        raw_tbt1 = temp(120)
+        raw_tbt2 = temp(121)
+        raw_solar = temp(141)
+        raw_t1b = temp(111)
+        raw_ta = temp(114)
+
+        data = {
+            "power": 1 if (plc[0] & 0x000F) else 0,
+            "mode": reg(101),
+            "target_temp": float(t1s_zone1),
+            "water_in_temp": temp(104),
+            "water_out_temp": temp(105),
+            "ambient_temp": temp(107),
+
+            # Rejestry sterownika przewodowego 0–12.
+            "plc_power_flags": plc[0],
+            "plc_mode_setting": plc[1],
+            "plc_t1s_zone1_packed": target_zone1,
+            "plc_t1s_zone2_packed": target_zone2,
+            "room_air_setpoint_raw": plc[3],
+            "room_air_setpoint": plc[3] / 2.0,
+            "dhw_setpoint": float(plc[4]),
+            "function_settings": plc[5],
+            "climate_curve_zone1": plc[6] & 0x00FF,
+            "climate_curve_zone2": (plc[6] >> 8) & 0x00FF,
+            "forced_water_heating": plc[7],
+            "forced_tbh": plc[8],
+            "forced_ibh1": plc[9],
+            "t1s_zone1": float(t1s_zone1),
+            "t1s_zone2": float(t1s_zone2),
+
+            # Parametry jednostki 100–146.
+            "compressor_frequency": None if reg(100) == 0xFFFF else reg(100),
+            "compressor_running": None if reg(100) == 0xFFFF else reg(100) > 0,
+            "unit_mode": reg(101),
+            "fan_speed": reg(102),
+            "pmv_opening": reg(103),
+            "t3_condenser_temp": temp(106),
+            "compressor_discharge_temp": temp(108),
+            "compressor_return_air_temp": temp(109),
+            "t1_water_out_temp": temp(110) if self.entry.options.get("show_unverified_t1", False) else None,
+            "t1b_temp": raw_t1b if t1b_enabled else None,
+            "t2_liquid_temp": temp(112),
+            "t2b_gas_temp": temp(113),
+            "room_temp_ta": raw_ta if ta_supported else None,
+            "dhw_temp_t5": temp(115) if cfg210 & (1 << 15) else None,
+            "high_pressure": reg(116),
+            "low_pressure": reg(117),
+            "outdoor_current": reg(118),
+            "outdoor_voltage": reg(119),
+            "buffer_temp_tbt1": raw_tbt1 if tbt1_enabled else None,
+            "buffer_temp_tbt2": raw_tbt2 if tbt2_enabled else None,
+            "compressor_runtime_hours": reg(122),
+            "unit_capacity_code": reg(123),
+            "current_error_code": reg(124),
+            "error_code_1": reg(125),
+            "error_code_2": reg(126),
+            "error_code_3": reg(127),
+            "status_bits": reg(128),
+            "output_bits": reg(129),
+            "hydraulic_software_version": reg(130),
+            "wired_controller_version": reg(131),
+            "target_frequency": reg(132),
+            "dc_bus_current": reg(133),
+            "dc_bus_voltage": reg(134) * 10.0,
+            "tf_module_temp": temp(135),
+            "calculated_t1s_zone1": temp(136),
+            "calculated_t1s_zone2": temp(137),
+            "water_flow": reg(138) / 100.0,
+            "outdoor_current_limit_scheme": reg(139),
+            "hydraulic_module_power": reg(140) / 100.0,
+            "solar_temp": raw_solar if solar_enabled else None,
+            "parallel_units_status": reg(142),
+            "electric_energy_high": reg(143),
+            "electric_energy_low": reg(144),
+            "output_energy_high": reg(145),
+            "output_energy_low": reg(146),
+            "electric_energy_counter_raw": (reg(143) << 16) | reg(144),
+            "output_energy_counter_raw": (reg(145) << 16) | reg(146),
+
+            # Konfiguracja czujników.
+            "config_210": cfg210,
+            "config_211": cfg211,
+            "tbt1_enabled": tbt1_enabled,
+            "tbt2_enabled": tbt2_enabled,
+            "solar_enabled": solar_enabled,
+            "t1b_enabled": t1b_enabled,
+            "ta_supported": ta_supported,
+
+            "device_type": limits[0],
+            "raw_limit_registers": limits,
+            "raw_plc_registers": plc,
+            "raw_unit_registers": unit,
+        }
+
+        _LOGGER.debug(
+            "York YKF: PLC=%s UNIT=%s CONFIG210_211=%s",
+            list(enumerate(plc, start=PLC_READ_START)),
+            list(enumerate(unit, start=UNIT_READ_START)),
+            list(enumerate(config, start=210)),
+        )
+        return data
 
     @property
     def controls_enabled(self) -> bool:
@@ -282,9 +320,10 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
         # Retry only reads, never the command itself.
         for delay in (0.25, 0.5, 1.0):
             await asyncio.sleep(delay)
-            actual = await self._read_registers(address, len(values))
+            plc = await self._read_registers(PLC_READ_START, PLC_READ_COUNT)
+            actual = plc[address:address + len(values)]
             if all((a & m) == (v & m) for a, v, m in zip(actual, values, masks)):
-                return
+                return plc
         raise HomeAssistantError(
             f"Modbus write not confirmed at register {address}; check the wired controller"
         )
@@ -296,7 +335,7 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
             result = await self.client.write_registers(address=address, values=values, device_id=self.slave)
         if result.isError():
             raise HomeAssistantError(f"Modbus rejected write at register {address}: {result}")
-        await self._verify_locked(address, values, masks)
+        return await self._verify_locked(address, values, masks)
 
     async def _command(self, kind, address, value, position=None):
         if not self.controls_enabled:
@@ -305,6 +344,8 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
             raise HomeAssistantError("Latest telemetry update failed; control is blocked until communication recovers")
         try:
             async with self._io_lock:
+                if not self.last_update_success:
+                    raise HomeAssistantError("Latest telemetry update failed; control is blocked until communication recovers")
                 await self._ensure_connected()
                 plc = await self._read_registers(0, 13)
                 limits = await self._read_registers(200, 9)
@@ -329,12 +370,12 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                     if value == 0:
                         updated = plc[0] & ~2
                         if updated != plc[0]:
-                            await self._apply_locked(0, [updated], [2])
+                            plc = await self._apply_locked(0, [updated], [2])
                     else:
                         updated = plc[0] | 2
                         if updated != plc[0] or value != plc[1]:
                             # FC16 avoids separate mode/enable commands. No FC06 fallback.
-                            await self._apply_locked(0, [updated, value], [2, 0xFFFF])
+                            plc = await self._apply_locked(0, [updated, value], [2, 0xFFFF])
                 elif kind == "register":
                     bounds = self.temperature_bounds(address, plc, limits)
                     if bounds is None or not bounds[0] <= value <= bounds[1]:
@@ -350,7 +391,7 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                     if address in (11, 12) and plc[5] & (1 << (12 if address == 11 else 13)):
                         raise HomeAssistantError("Manual water setpoint blocked while weather curve is enabled")
                     if value != plc[address]:
-                        await self._apply_locked(address, [value], [0xFFFF])
+                        plc = await self._apply_locked(address, [value], [0xFFFF])
                 elif kind == "bit":
                     if address == 0 and position == 2:
                         if not self.dhw_control_enabled or not cfg210 & (1 << 15):
@@ -374,22 +415,29 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                     mask = 1 << position
                     updated = (plc[address] | mask) if value else (plc[address] & ~mask)
                     if updated != plc[address]:
-                        await self._apply_locked(address, [updated], [mask])
+                        plc = await self._apply_locked(address, [updated], [mask])
                 elif kind == "byte":
                     if position == 8 and not cfg211 & (1 << 3):
                         raise HomeAssistantError("Zone 2 is not configured")
                     mask = 255 << position
                     updated = (plc[address] & ~mask) | (value << position)
                     if updated != plc[address]:
-                        await self._apply_locked(address, [updated], [mask])
-        except HomeAssistantError:
-            raise
+                        plc = await self._apply_locked(address, [updated], [mask])
+                # Publish only a controller readback, not the requested value.
+                # Preserve the last telemetry sample and its original deadline.
+                data = self._decode(plc, self.data["raw_unit_registers"], [cfg210, cfg211], limits)
+                self._block_times.update(plc=monotonic(), config=monotonic())
+                self.async_set_updated_data(data)
         except Exception as err:
-            self.client.close()
-            raise HomeAssistantError(f"Modbus command not confirmed; check device state: {err}") from err
-        finally:
-            # Release the I/O lock before the coordinator tries to refresh.
+            self.communication["command_failures"] += 1
+            self._block_times.clear()
+            if not isinstance(err, HomeAssistantError):
+                self.client.close()
+            # Read-only recovery after an ambiguous command; never replay a write.
             await self.async_refresh()
+            if isinstance(err, HomeAssistantError):
+                raise
+            raise HomeAssistantError(f"Modbus command not confirmed; check device state: {err}") from err
         return True
 
     async def async_write_register(self, address: int, value: int) -> bool:

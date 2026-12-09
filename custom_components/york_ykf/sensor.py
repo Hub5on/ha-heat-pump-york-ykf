@@ -3,6 +3,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -19,11 +20,11 @@ SENSORS = [
     ("ambient_temp", "Temperatura zewnętrzna", "°C", "temperature"),
     ("compressor_frequency", "Częstotliwość sprężarki", "Hz", "frequency"),
     ("fan_speed", "Prędkość wentylatora", "rpm", None),
-    ("pmv_opening", "Otwarcie zaworu PMV", None, None),
-    ("t3_condenser_temp", "Temperatura skraplacza T3", "°C", "temperature"),
+    ("pmv_opening", "Otwarcie zaworu PMV", "P", None),
+    ("t3_condenser_temp", "Temperatura wymiennika zewnętrznego T3", "°C", "temperature"),
     ("compressor_discharge_temp", "Temperatura tłoczenia sprężarki", "°C", "temperature"),
-    ("compressor_return_air_temp", "Temperatura powrotu sprężarki", "°C", "temperature"),
-    ("t1_water_out_temp", "Temperatura wody T1", "°C", "temperature"),
+    ("compressor_return_air_temp", "Temperatura ssania sprężarki", "°C", "temperature"),
+    ("t1_water_out_temp", "Temperatura wody T1 (niezweryfikowana)", "°C", "temperature"),
     ("t1b_temp", "Temperatura T1B", "°C", "temperature"),
     ("t2_liquid_temp", "Temperatura czynnika T2", "°C", "temperature"),
     ("t2b_gas_temp", "Temperatura czynnika T2B", "°C", "temperature"),
@@ -35,7 +36,7 @@ SENSORS = [
     ("outdoor_voltage", "Napięcie jednostki zewnętrznej", "V", None),
     ("buffer_temp_tbt1", "Temperatura bufora Tbt1", "°C", "temperature"),
     ("buffer_temp_tbt2", "Temperatura bufora Tbt2", "°C", "temperature"),
-    ("compressor_runtime_hours", "Czas pracy sprężarki", "h", "duration"),
+    ("compressor_runtime_hours", "Całkowity czas pracy sprężarki", "h", "duration"),
     ("unit_capacity_code", "Kod wydajności urządzenia", None, None),
     ("current_error_code", "Kod aktualnego błędu", None, None),
     ("error_code_1", "Kod błędu 1", None, None),
@@ -43,17 +44,17 @@ SENSORS = [
     ("error_code_3", "Kod błędu 3", None, None),
     ("hydraulic_software_version", "Wersja oprogramowania modułu hydraulicznego", None, None),
     ("wired_controller_version", "Wersja sterownika przewodowego", None, None),
-    ("target_frequency", "Zadana częstotliwość sprężarki", "Hz", "frequency"),
     ("dc_bus_current", "Prąd szyny DC", "A", None),
     ("dc_bus_voltage", "Napięcie szyny DC", "V", None),
     ("tf_module_temp", "Temperatura modułu TF", "°C", "temperature"),
     ("calculated_t1s_zone1", "Obliczona nastawa T1S strefy 1", "°C", "temperature"),
     ("calculated_t1s_zone2", "Obliczona nastawa T1S strefy 2", "°C", "temperature"),
     ("water_flow", "Przepływ wody", "m³/h", None),
-    ("outdoor_current_limit_scheme", "Schemat ograniczenia prądu", None, None),
-    ("hydraulic_module_power", "Moc modułu hydraulicznego", "kW", "power"),
+    ("outdoor_current_limit_scheme", "Typ ograniczenia częstotliwości", None, None),
+    ("hydraulic_module_power", "Moc cieplna pompy ciepła", "kW", "power"),
     ("solar_temp", "Temperatura solarna", "°C", "temperature"),
     ("parallel_units_status", "Status jednostek równoległych", None, None),
+    ("electric_energy_kwh", "Energia elektryczna York", "kWh", "energy"),
     ("electric_energy_counter_raw", "Licznik energii elektrycznej (surowy)", None, None),
     ("output_energy_counter_raw", "Licznik energii wyjściowej (surowy)", None, None),
     ("t1s_zone2", "Temperatura zadana strefy 2", "°C", "temperature"),
@@ -97,7 +98,12 @@ class YorkYKFSensor(CoordinatorEntity, SensorEntity):
             "manufacturer": "York",
             "model": "YKF",
         }
-        if kind == "temperature":
+        if key in {"electric_energy_counter_raw", "output_energy_counter_raw", "unit_capacity_code", "parallel_units_status", "plc_power_flags", "function_settings"}:
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        if kind == "energy":
+            self._attr_device_class = SensorDeviceClass.ENERGY
+            self._attr_state_class = SensorStateClass.TOTAL_INCREASING
+        elif kind == "temperature":
             self._attr_device_class = SensorDeviceClass.TEMPERATURE
             self._attr_state_class = SensorStateClass.MEASUREMENT
         elif kind == "pressure":
@@ -113,4 +119,7 @@ class YorkYKFSensor(CoordinatorEntity, SensorEntity):
 
     @property
     def native_value(self):
-        return self.coordinator.data.get(self._key)
+        data = self.coordinator.data
+        if self._key == "electric_energy_kwh":
+            return data.get("electric_energy_counter_raw")
+        return data.get(self._key)

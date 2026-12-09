@@ -2,6 +2,19 @@ DOMAIN = "york_ykf"
 DEFAULT_PORT = 8899
 DEFAULT_SLAVE = 1
 DEFAULT_SCAN_INTERVAL = 15
+POLL_OPTIONS = {
+    "control_interval": (5, 5, 60),
+    "telemetry_interval": (15, 5, 120),
+    "configuration_interval": (60, 30, 600),
+}
+
+
+def poll_intervals(options):
+    result = {}
+    for key, (default, low, high) in POLL_OPTIONS.items():
+        value = options.get(key, default)
+        result[key] = value if type(value) is int and low <= value <= high else default
+    return result
 
 CONF_HOST = "host"
 CONF_PORT = "port"
