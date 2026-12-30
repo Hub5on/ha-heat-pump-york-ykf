@@ -30,6 +30,8 @@ def new_stats():
     """Counters cover one config entry session, including control readbacks."""
     return {
         "started_utc": datetime.now(timezone.utc).isoformat(),
+        "last_command_ms": None, "last_target_ms": None, "coalesced_targets": 0,
+        "requests_by_block": {}, "timeouts_by_block": {},
         "read_requests": 0, "read_attempts": 0, "read_successes": 0,
         "read_retries": 0, "recovered_reads": 0, "read_failures": 0,
         "connect_attempts": 0, "connections": 0, "reconnects": 0,
@@ -49,6 +51,11 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
         self.port = entry.data.get(CONF_PORT, 8899)
         self.slave = entry.data.get(CONF_SLAVE, 1)
         self._io_lock = asyncio.Lock()
+        self.pending_targets = {}
+        self._closing = False
+        self._priority = asyncio.Event()
+        self._priority.set()
+        self.short_disabled_reason = None
         self.entry = entry
         self.intervals = poll_intervals(entry.options)
         self._block_times = {}
@@ -93,6 +100,9 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
         """Only FC03 is retryable. Discard timed-out sockets before reuse."""
         stats = self.communication
         stats["read_requests"] += 1
+        block = f"{address}:{count}"
+        requests = stats["requests_by_block"]
+        requests[block] = requests.get(block, 0) + 1
         for attempt in range(1, 4):
             deadline = None
             connecting = True
@@ -124,6 +134,8 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                     or "No response received" in str(err)
                 ):
                     reason = "read_timeouts"
+                    timeouts = stats["timeouts_by_block"]
+                    timeouts[block] = timeouts.get(block, 0) + 1
                 else:
                     reason = "transport_errors"
                 stats[reason] += 1
@@ -174,7 +186,37 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
         completed = stats["read_successes"] + stats["read_failures"]
         return round(100 * stats["read_successes"] / completed, 3) if completed else None
 
+    @staticmethod
+    def _packed_matches(plc):
+        return plc[2] & 255 == plc[11] and plc[2] >> 8 == plc[12]
+
+    async def _poll_settings(self, previous, full):
+        """Use a short sample only when both confirmed targets remain unchanged."""
+        if self.entry.options.get("short_poll", True) and not self.short_disabled_reason:
+            if previous and not self._packed_matches(previous):
+                self.short_disabled_reason = "packed_targets_differ"
+            elif previous and not full:
+                try:
+                    head = await self._read_registers(0, 7)
+                except UpdateFailed:
+                    self.short_disabled_reason = "short_read_failed"
+                    raise
+                if head[2] == previous[2] and head[1] == previous[1] and head[5] == previous[5]:
+                    return head + previous[7:]
+        plc = await self._read_registers(0, 13)
+        if not self._packed_matches(plc):
+            self.short_disabled_reason = "packed_targets_differ"
+        self._block_times["full_plc"] = monotonic()
+        return plc
+
     async def _async_update_data(self) -> dict:
+        # Give queued clicks a bounded head start without interrupting active I/O.
+        if not self._priority.is_set() and self.ready:
+            try:
+                async with asyncio.timeout(0.55):
+                    await self._priority.wait()
+            except TimeoutError:
+                pass
         async with self._io_lock:
             try:
                 return await self._poll_locked()
@@ -196,12 +238,13 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
             unit = previous.get("raw_unit_registers")
             limits = previous.get("raw_limit_registers")
             config = [previous.get("config_210"), previous.get("config_211")]
-            times = dict(self._block_times)
             fresh = set()
-            if plc is None or due("plc", "control_interval"):
-                plc = await self._read_registers(PLC_READ_START, PLC_READ_COUNT)
-                times["plc"] = monotonic()
+            full = due("full_plc", "configuration_interval")
+            if plc is None or full or due("plc", "control_interval"):
+                plc = await self._poll_settings(plc, full)
+                self._block_times["plc"] = monotonic()
                 fresh.add("plc")
+            times = dict(self._block_times)
             # Publish only refreshed blocks on a partial failure. A first
             # refresh always needs the entire map, including the device type.
             try:
@@ -422,7 +465,7 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
     async def _verify_locked(self, address: int, values: list[int], masks: list[int]):
         # Acknowledgement alone is not proof that the controller applied a write.
         # Retry only reads, never the command itself.
-        for delay in (0.25, 0.5, 1.0, 2.0, 2.0):
+        for delay in (0.05, 0.5, 1.0, 2.0, 2.0):
             await asyncio.sleep(delay)
             plc = await self._read_registers(PLC_READ_START, PLC_READ_COUNT)
             actual = plc[address:address + len(values)]
@@ -457,7 +500,57 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
         if bounds is None or not bounds[0] <= plc[11] <= bounds[1]:
             raise HomeAssistantError("Current water target is outside the requested mode limits; use the wired controller")
 
-    async def _command(self, kind, address, value, position=None):
+    async def async_request_target(self, address, value):
+        """Coalesce concurrent climate calls. Never cancel an in-flight write."""
+        if not self.controls_enabled or not self.ready or self._closing:
+            raise HomeAssistantError("Control disabled or device unavailable")
+        if address == 4 and (not self.dhw_control_enabled or not self.data["config_210"] & (1 << 15)):
+            raise HomeAssistantError("Confirm DHW BIT2 before changing its target")
+        if address not in (4, 11) or type(value) is not int:
+            raise HomeAssistantError("Invalid target")
+        data = self.data
+        bounds = self.temperature_bounds(address, data["raw_plc_registers"], data["raw_limit_registers"])
+        if not bounds or not bounds[0] <= value <= bounds[1]:
+            raise HomeAssistantError("Target outside current device limits")
+        if address == 11 and (data["function_settings"] & 4096 or data["plc_power_flags"] & 1):
+            raise HomeAssistantError("Manual water setpoint unavailable")
+        started = monotonic()
+        token = (object(), value)
+        self.pending_targets[address] = token
+        self._priority.clear()
+        try:
+            self.async_update_listeners()
+            await asyncio.sleep(0.4)
+            if self.pending_targets.get(address) is not token:
+                self.communication["coalesced_targets"] += 1
+                return
+            if await self._command("register", address, value, token=token):
+                self.communication["last_target_ms"] = round((monotonic() - started) * 1000)
+        finally:
+            if self.pending_targets.get(address) is token:
+                self.pending_targets.pop(address)
+                if not self.pending_targets:
+                    self._priority.set()
+                if not self._closing:
+                    self.async_update_listeners()
+
+    async def _command(self, kind, address, value, position=None, *, token=None):
+        started = monotonic()
+        if self._closing:
+            raise HomeAssistantError("Integration unloading")
+        if token is None:
+            # A later mode, power or direct number command supersedes queued clicks.
+            superseded = None
+            if kind == "mode" or (kind == "bit" and (address, position) in {(0, 0), (0, 1), (5, 12)}):
+                superseded = 11
+            elif kind == "bit" and (address, position) == (0, 2):
+                superseded = 4
+            elif kind == "register":
+                superseded = address
+            if self.pending_targets.pop(superseded, None):
+                self.async_update_listeners()
+            if not self.pending_targets:
+                self._priority.set()
         if not self.controls_enabled:
             raise HomeAssistantError("Control is disabled; enable it in integration options after checking the register map")
         if self._needs_recovery or not self.last_update_success:
@@ -467,10 +560,24 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
             async with self._io_lock:
                 if self._needs_recovery or not self.last_update_success:
                     raise HomeAssistantError("Latest telemetry update failed; control is blocked until communication recovers")
+                if self._closing or (token and self.pending_targets.get(address) is not token):
+                    return False
                 attempted = True
                 plc = await self._read_registers(0, 13)
                 limits = await self._read_registers(200, 9)
-                cfg210, cfg211 = await self._read_registers(210, 2)
+                # Zone 1 manual target permission depends on fresh PLC flags,
+                # mode and limits. It never uses capability bits 210/211.
+                cache_ok = (
+                    kind == "register" and address == 11
+                    and monotonic() - self._block_times.get("config", float("-inf")) < self.intervals["configuration_interval"]
+                    and "config_210" in self.data and "config_211" in self.data
+                )
+                if cache_ok:
+                    cfg210, cfg211 = self.data["config_210"], self.data["config_211"]
+                else:
+                    cfg210, cfg211 = await self._read_registers(210, 2)
+                if self._closing or (token and self.pending_targets.get(address) is not token):
+                    return False
                 if limits[0] >> 8 != 0x07:
                     raise HomeAssistantError("Unrecognised device type; writes blocked")
                 if kind == "mode":
@@ -544,7 +651,10 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                 # Publish only a controller readback, not the requested value.
                 # Preserve the last telemetry sample and its original deadline.
                 data = self._decode(plc, self.data["raw_unit_registers"], [cfg210, cfg211], limits)
-                self._block_times.update(plc=monotonic(), config=monotonic())
+                self._block_times.update(plc=monotonic(), full_plc=monotonic())
+                if not cache_ok:
+                    self._block_times["config"] = monotonic()
+                self.communication["last_command_ms"] = round((monotonic() - started) * 1000)
                 # async_set_updated_data would postpone the telemetry timer.
                 self.data = data
                 self.async_update_listeners()
@@ -590,6 +700,9 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
         return await self._command("mode", 0, mode)
 
     async def async_shutdown(self) -> None:
+        self._closing = True
+        self.pending_targets.clear()
+        self._priority.set()
         await super().async_shutdown()
         async with self._io_lock:
             self.client.close()

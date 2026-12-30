@@ -17,7 +17,7 @@ async def test_lifecycle_and_transport(hass, enable_custom_integrations, socket_
     records = []
     handlers = set()
     blocks = {
-        0: [4, 3, 0, 42, 45, 0, 0x0403, 0, 0, 0, 0, 38, 38],
+        0: [4, 3, 0x2626, 42, 45, 0, 0x0403, 0, 0, 0, 0, 38, 38],
         100: [0] * 47,
         200: [0x0712, 0x1919, 0x0505, 0x3737, 0x1616, 60, 34, 60, 40],
         210: [0x8080, 0],
@@ -45,10 +45,10 @@ async def test_lifecycle_and_transport(hass, enable_custom_integrations, socket_
                         continue
                     writer.write(request)
                     continue
-                assert fc == 3 and count == len(blocks[addr])
+                assert fc == 3 and (count == len(blocks[addr]) or (addr, count) == (0, 7))
                 if fault == "drop":
                     continue
-                words = blocks[addr].copy()
+                words = blocks[addr][:count]
                 if fault == "late":
                     fault = None
                     words[11] = 49
@@ -67,7 +67,7 @@ async def test_lifecycle_and_transport(hass, enable_custom_integrations, socket_
             domain="york_ykf",
             data={"host": "127.0.0.1", "port": server.sockets[0].getsockname()[1], "slave": 1},
             options={"control_interval": 60, "telemetry_interval": 60,
-                     "enable_control": True, "confirm_dhw_bit2": True},
+                     "preview_target": True, "enable_control": True, "confirm_dhw_bit2": True},
         )
         entry.add_to_hass(hass)
         assert await hass.config_entries.async_setup(entry.entry_id)
@@ -79,6 +79,9 @@ async def test_lifecycle_and_transport(hass, enable_custom_integrations, socket_
             assert isinstance(coordinator, YorkYKFCoordinator)
             assert coordinator.read_timeout == 2
             coordinator.read_timeout = 0.15
+            del coordinator._block_times["plc"]
+            await coordinator.async_refresh()
+            assert coordinator.communication["requests_by_block"]["0:7"] == 1
             fault = "late"
             coordinator._block_times.clear()
             await coordinator.async_refresh()
@@ -113,6 +116,24 @@ async def test_lifecycle_and_transport(hass, enable_custom_integrations, socket_
             assert [(fc, a) for fc, a in records if fc != 3] == [
                 (16, 0), (6, 4), (6, 0), (6, 11)
             ]
+            co = next(e.entity_id for e in hass.states.async_all("climate")
+                      if "cool" in e.attributes["hvac_modes"])
+            before = len(records)
+            clicks = []
+            for target in [41, 42, 43]:
+                clicks.append(asyncio.create_task(hass.services.async_call(
+                    "climate", "set_temperature",
+                    {"entity_id": co, "temperature": target}, blocking=True
+                )))
+                await asyncio.sleep(0.06)
+            preview = hass.states.get(co).attributes
+            await asyncio.gather(*clicks)
+            assert preview["temperature"] == 43 and preview["confirmed_temperature"] == 40
+            assert coordinator.communication["coalesced_targets"] == 2
+            assert coordinator.communication["last_target_ms"] >= 400
+            assert [r for r in records[before:] if r[0] == 6] == [(6, 11)]
+            assert blocks[0][11] == 43
+            assert hass.states.get(co).attributes["pending_temperature"] is None
             assert await hass.config_entries.async_reload(entry.entry_id)
             await hass.async_block_till_done()
             assert not coordinator.client.connected

@@ -87,6 +87,11 @@ def fake_coordinator(enabled=True, confirm=False):
     c.last_update_success = True
     c.intervals = {"control_interval": 5, "telemetry_interval": 15, "configuration_interval": 60}
     c._block_times = {}
+    c.pending_targets = {}
+    c._priority = asyncio.Event()
+    c._priority.set()
+    c._closing = False
+    c.short_disabled_reason = None
     c._needs_recovery = False
     from custom_components.york_ykf.coordinator import new_stats
     c.communication = new_stats()
@@ -361,8 +366,8 @@ def test_t1_optional_and_t5_configuration_filter():
 
 def test_poll_options_validation():
     from custom_components.york_ykf.const import poll_intervals
-    assert poll_intervals({}) == {"control_interval": 5, "telemetry_interval": 15, "configuration_interval": 60}
-    assert poll_intervals({"control_interval": 1, "telemetry_interval": 30})["control_interval"] == 5
+    assert poll_intervals({}) == {"control_interval": 30, "telemetry_interval": 15, "configuration_interval": 300}
+    assert poll_intervals({"control_interval": 1, "telemetry_interval": 30})["control_interval"] == 30
     assert poll_intervals({"telemetry_interval": 30})["telemetry_interval"] == 30
 
 
@@ -525,3 +530,98 @@ async def test_external_cancel_does_not_retry_wrapped_cancel():
         await task
     c.client.read_holding_registers.assert_awaited_once()
     assert c.communication["read_retries"] == 0
+
+
+@pytest.mark.asyncio
+async def test_short_poll_and_packed_change():
+    c, plc, limits = fake_coordinator()
+    plc[2] = 38 * 257
+    c.data = c._decode(plc.copy(), [0]*47, [128, 0], limits)
+    from time import monotonic
+    c._block_times = dict(full_plc=monotonic(), config=monotonic(), unit=monotonic())
+    c._read_registers = AsyncMock(side_effect=lambda addr, count: plc[:count])
+    c.data = await c._async_update_data()
+    c._read_registers.assert_awaited_once_with(0, 7)
+    assert c.data["t1s_zone1"] == 38
+    plc[2] += 1
+    del c._block_times["plc"]
+    c.data = await c._async_update_data()
+    assert c._read_registers.await_args.args == (0, 13)
+    assert c.short_disabled_reason == "packed_targets_differ"
+    assert c.data["t1s_zone1"] == 38
+    await c._poll_settings(plc, False)
+    assert c._read_registers.await_args.args == (0, 13)
+
+
+@pytest.mark.asyncio
+async def test_short_failure_requires_full_poll():
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+    c, plc, _ = fake_coordinator()
+    plc[2] = 38*257
+    c._read_registers = AsyncMock(side_effect=[UpdateFailed("timeout"), plc])
+    with pytest.raises(UpdateFailed):
+        await c._poll_settings(plc, False)
+    assert c.short_disabled_reason == "short_read_failed"
+    assert await c._poll_settings(plc, False) == plc
+    assert c._read_registers.await_args.args == (0, 13)
+
+
+@pytest.mark.asyncio
+async def test_preview_rollback_and_priority():
+    from custom_components.york_ykf.climate import YorkYKFClimate
+    c, plc, limits = fake_coordinator()
+    c.data = c._decode(plc, [0]*47, [128, 0], limits)
+    entity = YorkYKFClimate(c, MagicMock())
+    c._apply_locked.side_effect = HomeAssistantError("unconfirmed")
+    task = asyncio.create_task(entity.async_set_temperature(temperature=41))
+    await asyncio.sleep(0)
+    assert entity.native_target_temperature == 38
+    assert entity.extra_state_attributes["pending_temperature"] == 41
+    c.entry.options["preview_target"] = True
+    assert entity.native_target_temperature == 41
+    assert entity.extra_state_attributes["confirmed_temperature"] == 38
+    assert not c._priority.is_set()
+    with pytest.raises(HomeAssistantError):
+        await task
+    assert c._priority.is_set()
+    assert entity.native_target_temperature == 38 and not c.pending_targets
+
+
+@pytest.mark.asyncio
+async def test_mode_supersedes_waiting_temperature():
+    c, plc, limits = fake_coordinator()
+    c.data = c._decode(plc, [0]*47, [128, 0], limits)
+    task = asyncio.create_task(c.async_request_target(11, 42))
+    await asyncio.sleep(0)
+    await c.async_set_co_mode(0)
+    await task
+    c._apply_locked.assert_not_awaited()
+    assert not c.pending_targets
+
+
+@pytest.mark.asyncio
+async def test_fresh_limits_even_on_cache_hit():
+    from time import monotonic
+    c, plc, limits = fake_coordinator()
+    c.data = c._decode(plc, [0]*47, [128, 0], limits.copy())
+    c._block_times["config"] = then = monotonic()
+    await c.async_write_register(11, 40)
+    assert c._block_times["config"] == then
+    assert [call.args[0] for call in c._read_registers.await_args_list] == [0, 200]
+    limits[3] = 0x3727
+    with pytest.raises(HomeAssistantError):
+        await c.async_write_register(11, 41)
+    c._apply_locked.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_two_independent_targets_and_power_off():
+    c, plc, limits = fake_coordinator(confirm=True)
+    c.data = c._decode(plc, [0]*47, [0x8080, 0], limits)
+    heating = asyncio.create_task(c.async_request_target(11, 42))
+    dhw = asyncio.create_task(c.async_request_target(4, 48))
+    await asyncio.sleep(0)
+    await c.async_set_co_mode(0)
+    await asyncio.gather(heating, dhw)
+    c._apply_locked.assert_awaited_once_with(4, [48], [65535])
+    assert not c.pending_targets and c._priority.is_set()
