@@ -63,6 +63,14 @@ class YorkYKFSwitch(CoordinatorEntity, SwitchEntity):
 
     @property
     def available(self):
+        if not self.coordinator.ready or not self.coordinator.controls_enabled:
+            return False
+        data = self.coordinator.data
+        required = {(0, 0): ("config_210", 4), (5, 11): ("config_210", 12),
+                    (5, 13): ("config_211", 3)}
+        if capability := required.get((self._address, self._bit)):
+            key, bit = capability
+            return bool(data[key] & (1 << bit))
         if self._address == 0 and self._bit == 2:
             return super().available and self.coordinator.dhw_control_enabled and bool(self.coordinator.data.get("config_210", 0) & (1 << 15))
         return super().available and self.coordinator.controls_enabled

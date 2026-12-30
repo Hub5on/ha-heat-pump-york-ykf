@@ -95,6 +95,11 @@ class YorkYKFBitSensor(CoordinatorEntity, BinarySensorEntity):
         }
 
     @property
+    def available(self):
+        block = "plc" if self._key == "function_settings" else "unit"
+        return self.coordinator.block_available(block)
+
+    @property
     def is_on(self):
         value = self.coordinator.data.get(self._key)
         return None if value is None else bool(value & (1 << self._bit))
@@ -114,6 +119,10 @@ class YorkYKFCompressorRunningSensor(CoordinatorEntity, BinarySensorEntity):
             "manufacturer": "York",
             "model": "YKF",
         }
+
+    @property
+    def available(self):
+        return self.coordinator.block_available("unit")
 
     @property
     def is_on(self):
@@ -137,4 +146,4 @@ class YorkYKFConnectionSensor(YorkYKFCompressorRunningSensor):
 
     @property
     def is_on(self):
-        return self.coordinator.last_update_success and not self.coordinator._needs_recovery
+        return self.coordinator.ready

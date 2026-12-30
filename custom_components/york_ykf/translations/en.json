@@ -30,7 +30,8 @@
           "control_interval": "Control settings refresh (s)",
           "telemetry_interval": "Operating data refresh (s)",
           "configuration_interval": "Configuration and limits refresh (s)",
-          "show_unverified_t1": "Show unverified T1 reading"
+          "show_unverified_t1": "Show unverified T1 reading",
+          "read_timeout": "Modbus read timeout (1–5 s)"
         }
       }
     }

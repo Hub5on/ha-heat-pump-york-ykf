@@ -30,7 +30,8 @@
           "control_interval": "Odświeżanie nastaw i sterowania (s)",
           "telemetry_interval": "Odświeżanie parametrów pracy (s)",
           "configuration_interval": "Odświeżanie konfiguracji i limitów (s)",
-          "show_unverified_t1": "Pokazuj niezweryfikowany odczyt T1"
+          "show_unverified_t1": "Pokazuj niezweryfikowany odczyt T1",
+          "read_timeout": "Limit czasu odczytu Modbus (1–5 s)"
         }
       }
     }

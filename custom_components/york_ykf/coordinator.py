@@ -26,6 +26,21 @@ def _signed_register(value: int) -> int:
     return value - 0x10000 if value & 0x8000 else value
 
 
+def new_stats():
+    """Counters cover one config entry session, including control readbacks."""
+    return {
+        "started_utc": datetime.now(timezone.utc).isoformat(),
+        "read_requests": 0, "read_attempts": 0, "read_successes": 0,
+        "read_retries": 0, "recovered_reads": 0, "read_failures": 0,
+        "connect_attempts": 0, "connections": 0, "reconnects": 0,
+        "connect_failures": 0, "read_timeouts": 0, "transport_errors": 0,
+        "modbus_errors": 0, "invalid_responses": 0, "command_failures": 0,
+        "last_response_ms": None, "mean_response_ms": None, "max_response_ms": None,
+        "last_success_utc": None, "last_error_utc": None,
+        "last_error_address": None, "last_error_kind": None, "errors_by_register": {},
+    }
+
+
 class YorkYKFCoordinator(DataUpdateCoordinator):
     """Komunikacja Modbus TCP z modułem hydraulicznym York YKF."""
 
@@ -38,10 +53,9 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
         self.intervals = poll_intervals(entry.options)
         self._block_times = {}
         self._needs_recovery = False
-        self.communication = {
-            "read_retries": 0, "read_failures": 0, "command_failures": 0,
-            "last_response_ms": None, "last_success_utc": None,
-        }
+        self.read_timeout = entry.options.get("read_timeout", 2)
+        self._total_response_ms = 0.0
+        self.communication = new_stats()
 
         super().__init__(
             hass,
@@ -49,64 +63,127 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
             name=DOMAIN,
             update_interval=timedelta(seconds=gcd(*self.intervals.values())),
         )
-        self.client = AsyncModbusTcpClient(host=self.host, port=self.port, timeout=5, retries=0)
+        # Only the coordinator opens a new connection. Keep a separate 5s
+        # transport timeout for writes. A shorter deadline applies to FC03.
+        self.client = AsyncModbusTcpClient(
+            host=self.host, port=self.port, timeout=5, retries=0, reconnect_delay=0
+        )
 
     async def _ensure_connected(self) -> None:
-        if not self.client.connected and not await self.client.connect():
-            raise UpdateFailed(f"Nie można połączyć się z {self.host}:{self.port}")
+        if self.client.connected:
+            return
+        stats = self.communication
+        stats["connect_attempts"] += 1
+        if not await self.client.connect():
+            raise UpdateFailed("TCP connect failed")
+        if stats["connections"]:
+            stats["reconnects"] += 1
+        stats["connections"] += 1
+
+    def _read_error(self, address, reason):
+        """Keep bounded diagnostic data without addresses of network hosts."""
+        stats = self.communication
+        stats["last_error_utc"] = datetime.now(timezone.utc).isoformat()
+        stats["last_error_address"] = address
+        stats["last_error_kind"] = reason
+        blocks = stats["errors_by_register"]
+        blocks[str(address)] = blocks.get(str(address), 0) + 1
 
     async def _read_registers(self, address: int, count: int) -> list[int]:
-        """Odczytaj blok rejestrów funkcją 03."""
-        # Retry FC03 only. Never set client-wide retries, which could replay writes.
-        for attempt in range(3):
+        """Only FC03 is retryable. Discard timed-out sockets before reuse."""
+        stats = self.communication
+        stats["read_requests"] += 1
+        for attempt in range(1, 4):
+            deadline = None
+            connecting = True
             try:
-                await self._ensure_connected()
+                async with asyncio.timeout(self.read_timeout):
+                    await self._ensure_connected()
+                connecting = False
                 await asyncio.sleep(0.1)
                 started = monotonic()
-                result = await self.client.read_holding_registers(
-                    address=address,
-                    count=count,
-                    device_id=self.slave,
-                )
-                break
-            except (ModbusException, OSError, TimeoutError, UpdateFailed) as err:
+                stats["read_attempts"] += 1
+                async with asyncio.timeout(self.read_timeout) as deadline:
+                    result = await self.client.read_holding_registers(
+                        address=address, count=count, device_id=self.slave,
+                    )
+            except asyncio.CancelledError:
                 self.client.close()
-                if attempt == 2:
-                    self.communication["read_failures"] += 1
+                raise
+            except (ModbusException, OSError, UpdateFailed) as err:
+                self.client.close()
+                # Older pymodbus wraps CancelledError in ModbusIOException.
+                # Preserve external cancellation and classify our own deadline.
+                if asyncio.current_task().cancelling():
+                    raise asyncio.CancelledError from err
+                if connecting:
+                    reason = "connect_failures"
+                elif (
+                    (deadline is not None and deadline.expired())
+                    or isinstance(err, TimeoutError)
+                    or "No response received" in str(err)
+                ):
+                    reason = "read_timeouts"
+                else:
+                    reason = "transport_errors"
+                stats[reason] += 1
+                self._read_error(address, reason)
+                if attempt == 3:
+                    stats["read_failures"] += 1
                     raise UpdateFailed(
                         f"Modbus read failed: address={address}, count={count}, attempts=3: {err}"
                     ) from err
-                self.communication["read_retries"] += 1
-                _LOGGER.debug(
-                    "Modbus read retry %s/2: address=%s count=%s: %s",
-                    attempt + 1, address, count, err,
-                )
-                await asyncio.sleep(0.5 * (attempt + 1))
-        if result.isError():
-            self.communication["read_failures"] += 1
-            raise UpdateFailed(
-                f"Błąd odczytu Modbus, adres {address}, liczba {count}: {result}"
-            )
-        if not hasattr(result, "registers") or len(result.registers) != count:
-            self.communication["read_failures"] += 1
-            raise UpdateFailed(
-                f"Niepełna odpowiedź Modbus, adres {address}: oczekiwano {count} rejestrów"
-            )
-        if any(type(v) is not int or not 0 <= v <= 0xFFFF for v in result.registers):
-            self.communication["read_failures"] += 1
-            raise UpdateFailed(f"Invalid Modbus register data at {address}")
-        self.communication["last_response_ms"] = round((monotonic() - started) * 1000, 1)
-        self.communication["last_success_utc"] = datetime.now(timezone.utc).isoformat()
-        return list(result.registers)
+            else:
+                if result.isError():
+                    code = getattr(result, "exception_code", None)
+                    stats["modbus_errors"] += 1
+                    self._read_error(address, f"modbus_exception_{code}")
+                    # Busy, gateway path unavailable, gateway target timeout.
+                    if code not in (6, 10, 11) or attempt == 3:
+                        stats["read_failures"] += 1
+                        raise UpdateFailed(f"Modbus exception {code} at address={address}")
+                else:
+                    words = getattr(result, "registers", None)
+                    if (not isinstance(words, (list, tuple)) or len(words) != count
+                            or any(type(v) is not int or not 0 <= v <= 65535 for v in words)):
+                        stats["read_failures"] += 1
+                        stats["invalid_responses"] += 1
+                        self._read_error(address, "invalid_response")
+                        self.client.close()
+                        raise UpdateFailed(f"Invalid Modbus data at address={address}")
+                    ms = round((monotonic() - started) * 1000, 1)
+                    stats["last_response_ms"] = ms
+                    stats["max_response_ms"] = max(stats["max_response_ms"] or 0, ms)
+                    stats["read_successes"] += 1
+                    self._total_response_ms += ms
+                    stats["mean_response_ms"] = round(
+                        self._total_response_ms / stats["read_successes"], 1
+                    )
+                    stats["last_success_utc"] = datetime.now(timezone.utc).isoformat()
+                    if attempt > 1:
+                        stats["recovered_reads"] += 1
+                    return list(words)
+            stats["read_retries"] += 1
+            _LOGGER.debug("Retry %s/2 at register %s: %s", attempt, address, stats["last_error_kind"])
+            await asyncio.sleep(0.5 * attempt)
+        raise AssertionError("Unreachable retry state")
+
+    @property
+    def read_success_percent(self):
+        stats = self.communication
+        completed = stats["read_successes"] + stats["read_failures"]
+        return round(100 * stats["read_successes"] / completed, 3) if completed else None
 
     async def _async_update_data(self) -> dict:
         async with self._io_lock:
-            return await self._poll_locked()
+            try:
+                return await self._poll_locked()
+            except UpdateFailed:
+                self._needs_recovery = True
+                raise
 
     async def _poll_locked(self) -> dict:
         try:
-            await self._ensure_connected()
-
             previous = self.data or {}
             # A failed poll forces a complete recovery poll.
             force = self._needs_recovery or not self.last_update_success or not previous
@@ -120,16 +197,33 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
             limits = previous.get("raw_limit_registers")
             config = [previous.get("config_210"), previous.get("config_211")]
             times = dict(self._block_times)
+            fresh = set()
             if plc is None or due("plc", "control_interval"):
                 plc = await self._read_registers(PLC_READ_START, PLC_READ_COUNT)
                 times["plc"] = monotonic()
-            if unit is None or due("unit", "telemetry_interval"):
-                unit = await self._read_registers(UNIT_READ_START, UNIT_READ_COUNT)
-                times["unit"] = monotonic()
-            if limits is None or due("config", "configuration_interval"):
-                config = await self._read_registers(210, 2)
-                limits = await self._read_registers(200, 9)
-                times["config"] = monotonic()
+                fresh.add("plc")
+            # Publish only refreshed blocks on a partial failure. A first
+            # refresh always needs the entire map, including the device type.
+            try:
+                if unit is None or due("unit", "telemetry_interval"):
+                    unit = await self._read_registers(UNIT_READ_START, UNIT_READ_COUNT)
+                    times["unit"] = monotonic()
+                    fresh.add("unit")
+                if limits is None or due("config", "configuration_interval"):
+                    new_config = await self._read_registers(210, 2)
+                    limits = await self._read_registers(200, 9)
+                    config = new_config
+                    times["config"] = monotonic()
+            except UpdateFailed as err:
+                if not previous or not fresh:
+                    raise
+                if not self._needs_recovery:
+                    _LOGGER.warning("Partial York refresh, controls blocked: %s", err)
+                self._needs_recovery = True
+                partial = self._decode(plc, unit, config, limits)
+                partial["fresh_blocks"] = sorted(fresh)
+                self._block_times = times
+                return partial
             data = self._decode(plc, unit, config, limits)
             self._block_times = times
             self._needs_recovery = False
@@ -277,6 +371,14 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
         return data
 
     @property
+    def ready(self):
+        return self.last_update_success and not self._needs_recovery
+
+    def block_available(self, block):
+        fresh = (self.data or {}).get("fresh_blocks")
+        return self.last_update_success and (fresh is None or block in fresh)
+
+    @property
     def controls_enabled(self) -> bool:
         """Explicit opt-in; existing installations are also read-only by default."""
         return self.entry.options.get("enable_control", False)
@@ -324,7 +426,14 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
             await asyncio.sleep(delay)
             plc = await self._read_registers(PLC_READ_START, PLC_READ_COUNT)
             actual = plc[address:address + len(values)]
+            # Check shared power permissions, function flags and both curve bytes.
+            # Reserved bits outside the documented fields may vary by firmware.
             if all((a & m) == (v & m) for a, v, m in zip(actual, values, masks)):
+                shared = {0: 0x000F, 5: 0x3CC0, 6: 0xFFFF}.get(address, 0)
+                if (actual[0] ^ values[0]) & shared:
+                    raise HomeAssistantError(
+                        f"Unexpected change in shared register {address}; check controller"
+                    )
                 return plc
         raise HomeAssistantError(
             f"Modbus write not confirmed at register {address}; check the wired controller"
@@ -339,6 +448,15 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
             raise HomeAssistantError(f"Modbus rejected write at register {address}: {result}")
         return await self._verify_locked(address, values, masks)
 
+    def _validate_water_activation(self, mode, plc, limits):
+        if mode not in (2, 3) or plc[5] & (1 << 12):
+            return
+        proposed = plc.copy()
+        proposed[1] = mode
+        bounds = self.temperature_bounds(11, proposed, limits)
+        if bounds is None or not bounds[0] <= plc[11] <= bounds[1]:
+            raise HomeAssistantError("Current water target is outside the requested mode limits; use the wired controller")
+
     async def _command(self, kind, address, value, position=None):
         if not self.controls_enabled:
             raise HomeAssistantError("Control is disabled; enable it in integration options after checking the register map")
@@ -350,7 +468,6 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                 if self._needs_recovery or not self.last_update_success:
                     raise HomeAssistantError("Latest telemetry update failed; control is blocked until communication recovers")
                 attempted = True
-                await self._ensure_connected()
                 plc = await self._read_registers(0, 13)
                 limits = await self._read_registers(200, 9)
                 cfg210, cfg211 = await self._read_registers(210, 2)
@@ -364,13 +481,8 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                         raise HomeAssistantError("Heating is not enabled in device configuration")
                     if value in (1, 2) and not cfg210 & (1 << 9):
                         raise HomeAssistantError("Cooling is not enabled in device configuration")
-                    if value in (2, 3) and value != plc[1] and not plc[5] & (1 << 12):
-                        # A mode change can make the old manual water target invalid.
-                        proposed = plc.copy()
-                        proposed[1] = value
-                        bounds = self.temperature_bounds(11, proposed, limits)
-                        if bounds is None or not bounds[0] <= plc[11] <= bounds[1]:
-                            raise HomeAssistantError("Current water target is outside the requested mode limits; use the wired controller")
+                    if value != plc[1] or not plc[0] & 2:
+                        self._validate_water_activation(value, plc, limits)
                     if value == 0:
                         updated = plc[0] & ~2
                         if updated != plc[0]:
@@ -386,8 +498,8 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                         raise HomeAssistantError(f"Temperature outside verified device bounds (register {address}, bounds {bounds})")
                     if address == 3 and not cfg210 & (1 << 4):
                         raise HomeAssistantError("Room temperature control is not configured")
-                    if address == 4 and not cfg210 & (1 << 15):
-                        raise HomeAssistantError("DHW is not enabled in device configuration")
+                    if address == 4 and (not self.dhw_control_enabled or not cfg210 & (1 << 15)):
+                        raise HomeAssistantError("Confirm DHW BIT2 and enable DHW before changing its target")
                     if address == 12 and not cfg211 & (1 << 3):
                         raise HomeAssistantError("Zone 2 is not configured")
                     if address == 11 and plc[0] & 1:
@@ -407,6 +519,8 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                             raise HomeAssistantError("Another CO control channel is enabled")
                         if plc[1] not in (1, 2, 3) or (plc[1] in (1, 3) and not cfg210 & (1 << 7)) or (plc[1] in (1, 2) and not cfg210 & (1 << 9)):
                             raise HomeAssistantError("Configured mode is not permitted")
+                        if not plc[0] & 2:
+                            self._validate_water_activation(plc[1], plc, limits)
                     if address == 0 and position == 0 and value:
                         if plc[0] & 0x000A:
                             raise HomeAssistantError("Another water control channel is already enabled")
@@ -431,7 +545,14 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                 # Preserve the last telemetry sample and its original deadline.
                 data = self._decode(plc, self.data["raw_unit_registers"], [cfg210, cfg211], limits)
                 self._block_times.update(plc=monotonic(), config=monotonic())
-                self.async_set_updated_data(data)
+                # async_set_updated_data would postpone the telemetry timer.
+                self.data = data
+                self.async_update_listeners()
+        except asyncio.CancelledError:
+            if attempted:
+                self._needs_recovery = True
+                self.client.close()
+            raise
         except Exception as err:
             self.communication["command_failures"] += 1
             if attempted:
@@ -439,6 +560,8 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                 self._block_times.clear()
             if not isinstance(err, HomeAssistantError):
                 self.client.close()
+            if asyncio.current_task().cancelling():
+                raise asyncio.CancelledError from err
             # Read-only recovery after an ambiguous command; never replay a write.
             await self.async_refresh()
             if isinstance(err, HomeAssistantError):
