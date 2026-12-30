@@ -88,7 +88,11 @@ def fake_coordinator(enabled=True, confirm=False):
     c.intervals = {"control_interval": 5, "telemetry_interval": 15, "configuration_interval": 60}
     c._block_times = {}
     c._needs_recovery = False
-    c.communication = {"read_retries": 0, "read_failures": 0, "command_failures": 0, "last_response_ms": None, "last_success_utc": None}
+    from custom_components.york_ykf.coordinator import new_stats
+    c.communication = new_stats()
+    c.read_timeout = 2
+    c._total_response_ms = 0.0
+    c.async_update_listeners = MagicMock()
     c.data = {"raw_unit_registers": [0] * 47}
     c.async_set_updated_data = MagicMock()
     c.entry = MagicMock(options={"enable_control":enabled,"confirm_dhw_bit2":confirm})
@@ -185,7 +189,7 @@ async def test_readback_accepts_delayed_update(monkeypatch):
     c,_,_ = fake_coordinator()
     monkeypatch.setattr(asyncio,"sleep",AsyncMock())
     c._read_registers = AsyncMock(side_effect=[[4] + [0] * 12, [6] + [0] * 12])
-    await c._verify_locked(0,[2],[2])
+    await c._verify_locked(0,[6],[2])
     assert c._read_registers.await_count == 2
 
 @pytest.mark.asyncio
@@ -307,7 +311,9 @@ async def test_write_timeout_not_replayed():
 async def test_command_publishes_confirmed_settings_without_full_poll():
     c, _, _ = fake_coordinator()
     await c.async_write_register(11, 40)
-    published = c.async_set_updated_data.call_args.args[0]
+    c.async_set_updated_data.assert_not_called()
+    c.async_update_listeners.assert_called_once()
+    published = c.data
     assert published["target_temp"] == 40
     assert published["t1s_zone1"] == 40
     assert published["raw_plc_registers"][11] == 40
@@ -371,3 +377,151 @@ async def test_ambiguous_write_blocks_until_full_recovery():
     with pytest.raises(HomeAssistantError, match="communication recovers"):
         await c.async_write_register(11, 41)
     assert c._apply_locked.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch", [True, False])
+async def test_invalid_manual_target_blocks_reenable(switch):
+    c, plc, _ = fake_coordinator()
+    plc[11] = 60
+    with pytest.raises(HomeAssistantError, match="outside"):
+        if switch:
+            await c.async_write_bit(0, 1, True)
+        else:
+            await c.async_set_co_mode(3)
+    c._apply_locked.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("addr,wanted,actual,mask", [
+    (0, 6, 2, 2), (0, 6, 4, 4), (5, 64, 1088, 64), (6, 0x403, 0x503, 255)
+])
+async def test_unrelated_changes_reject_confirmation(monkeypatch, addr, wanted, actual, mask):
+    c, plc, _ = fake_coordinator()
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    plc[addr] = actual
+    c._read_registers.return_value = plc
+    with pytest.raises(HomeAssistantError, match="Unexpected change"):
+        await c._verify_locked(addr, [wanted], [mask])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirmed", [True, False])
+async def test_dhw_setpoint_opt_in(confirmed):
+    c, _, _ = fake_coordinator(confirm=confirmed)
+    if confirmed:
+        await c.async_write_register(4, 46)
+        c._apply_locked.assert_awaited_once()
+    else:
+        with pytest.raises(HomeAssistantError, match="BIT2"):
+            await c.async_write_register(4, 46)
+        c._apply_locked.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed,expected", [(100, ["plc"]), (210, ["plc", "unit"]), (200, ["plc", "unit"])])
+async def test_partial_poll_and_full_recovery(failed, expected):
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+    from custom_components.york_ykf.sensor import YorkYKFSensor
+    c, plc, limits = fake_coordinator()
+    unit = [0] * 47
+    c.data = c._decode(plc.copy(), unit.copy(), [0, 0], limits)
+    blocks = {0: plc, 100: unit, 210: [1 << 7, 0], 200: limits}
+    def read(address, count):
+        if address == failed:
+            raise UpdateFailed("transport error")
+        return blocks[address]
+    c._read_registers = AsyncMock(side_effect=read)
+    plc[11] = 40
+    unit[5] = 33
+    c.data = await c._async_update_data()
+    assert c.data["fresh_blocks"] == expected
+    assert not c.ready
+    assert c.data["config_210"] == 0
+    assert c.data["target_temp"] == 40
+    sensor = YorkYKFSensor(c, MagicMock(), "water_out_temp", "test", "°C", "temperature")
+    assert sensor.available == (failed != 100)
+    with pytest.raises(HomeAssistantError, match="blocked"):
+        await c.async_write_register(11, 42)
+    c._apply_locked.assert_not_awaited()
+    failed = None
+    c._read_registers.reset_mock()
+    c.data = await c._async_update_data()
+    assert c._read_registers.await_count == 4
+    assert c.ready and sensor.available and sensor.native_value == 33
+
+
+@pytest.mark.asyncio
+async def test_connect_failure_counted_on_first_poll(monkeypatch):
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    c, _, _ = fake_coordinator()
+    c.data = None
+    del c._read_registers, c._ensure_connected
+    c.client.connected = False
+    c.client.connect = AsyncMock(return_value=False)
+    with pytest.raises(UpdateFailed, match="attempts=3"):
+        await c._async_update_data()
+    assert c.client.connect.await_count == 3
+    assert not c.ready
+    assert c.communication["connect_failures"] == 3
+    assert c.communication["read_failures"] == 1
+    assert c.communication["read_attempts"] == 0
+    assert c.read_success_percent == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", [2, 6, 10, 11])
+async def test_modbus_exception_policy(monkeypatch, code):
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    c, _, _ = fake_coordinator()
+    del c._read_registers
+    error = MagicMock(exception_code=code)
+    error.isError.return_value = True
+    ok = MagicMock(registers=[33])
+    ok.isError.return_value = False
+    c.client.read_holding_registers = AsyncMock(side_effect=[error, ok])
+    if code == 2:
+        with pytest.raises(UpdateFailed):
+            await c._read_registers(100, 1)
+        assert c.client.read_holding_registers.await_count == 1
+    else:
+        assert await c._read_registers(100, 1) == [33]
+        assert c.communication["recovered_reads"] == 1
+        assert c.read_success_percent == 100
+    assert c.communication["errors_by_register"] == {"100": 1}
+
+
+@pytest.mark.asyncio
+async def test_cancelled_write_blocks_next_command():
+    c, _, _ = fake_coordinator()
+    c._apply_locked.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await c.async_write_register(11, 40)
+    with pytest.raises(HomeAssistantError, match="blocked"):
+        await c.async_write_register(11, 41)
+    c._apply_locked.assert_awaited_once()
+    c.client.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_external_cancel_does_not_retry_wrapped_cancel():
+    from pymodbus.exceptions import ModbusException
+    c, _, _ = fake_coordinator()
+    del c._read_registers
+    sent = asyncio.Event()
+    async def older_client(**kwargs):
+        sent.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError as err:
+            raise ModbusException("cancelled") from err
+    c.client.read_holding_registers = AsyncMock(side_effect=older_client)
+    task = asyncio.create_task(c._read_registers(0, 13))
+    await asyncio.wait_for(sent.wait(), 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    c.client.read_holding_registers.assert_awaited_once()
+    assert c.communication["read_retries"] == 0

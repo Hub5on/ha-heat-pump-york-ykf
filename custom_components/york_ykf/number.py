@@ -52,6 +52,8 @@ class YorkYKFNumber(CoordinatorEntity, NumberEntity):
 
     @property
     def available(self):
+        if not self.coordinator.ready or (self._address == 4 and not self.coordinator.dhw_control_enabled):
+            return False
         data = self.coordinator.data or {}
         if self._address == 3 and not data.get("config_210", 0) & (1 << 4):
             return False

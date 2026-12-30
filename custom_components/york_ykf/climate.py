@@ -70,6 +70,10 @@ class YorkYKFClimate(CoordinatorEntity, ClimateEntity):
         }
 
     @property
+    def available(self):
+        return self.coordinator.ready
+
+    @property
     def native_current_temperature(self):
         return self.coordinator.data.get("water_out_temp")
 
@@ -139,6 +143,10 @@ class YorkYKFDHWClimate(CoordinatorEntity, ClimateEntity):
             "manufacturer": "York",
             "model": "YKF",
         }
+
+    @property
+    def available(self):
+        return self.coordinator.ready and bool(self.coordinator.data.get("config_210", 0) & (1 << 15))
 
     @property
     def native_current_temperature(self):

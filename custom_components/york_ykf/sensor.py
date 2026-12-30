@@ -13,6 +13,15 @@ from .const import DOMAIN
 from .coordinator import YorkYKFCoordinator
 
 
+PLC_SENSORS = {
+    "plc_mode_setting", "target_temp", "t1s_zone2", "dhw_setpoint", "room_air_setpoint",
+    "plc_power_flags", "function_settings", "climate_curve_zone1", "climate_curve_zone2",
+    "forced_water_heating", "forced_tbh", "forced_ibh1",
+}
+CONFIG_DEPENDENT = {
+    "t1b_temp", "room_temp_ta", "dhw_temp_t5", "buffer_temp_tbt1", "buffer_temp_tbt2", "solar_temp",
+}
+
 SENSORS = [
     ("plc_mode_setting", "Tryb zadany sterownika (kod)", None, None),
     ("unit_mode", "Tryb rzeczywisty jednostki (kod)", None, None),
@@ -86,6 +95,18 @@ async def async_setup_entry(
         YorkYKFCommunicationSensor(coordinator, entry, key, name, unit, kind)
         for key, name, unit, kind in (
             ("last_response_ms", "Czas odpowiedzi Modbus", "ms", "duration"),
+            ("read_requests", "Liczba odczytów Modbus", None, None),
+            ("read_attempts", "Próby wysłania FC03", None, None),
+            ("read_success_percent", "Skuteczność odczytów Modbus", "%", None),
+            ("mean_response_ms", "Średni czas odpowiedzi Modbus", "ms", "duration"),
+            ("max_response_ms", "Maksymalny czas odpowiedzi Modbus", "ms", "duration"),
+            ("read_timeouts", "Przekroczenia czasu odczytu Modbus", None, None),
+            ("connect_failures", "Nieudane połączenia TCP", None, None),
+            ("reconnects", "Ponowne połączenia TCP", None, None),
+            ("recovered_reads", "Odzyskane odczyty Modbus", None, None),
+            ("last_error_address", "Adres ostatniego błędu odczytu", None, None),
+            ("last_error_utc", "Ostatni błąd odczytu Modbus", None, "timestamp"),
+            ("last_error_kind", "Przyczyna ostatniego błędu odczytu", None, None),
             ("read_retries", "Ponowione odczyty Modbus", None, None),
             ("read_failures", "Błędy odczytu Modbus", None, None),
             ("command_failures", "Nieudane polecenia Modbus", None, None),
@@ -131,6 +152,12 @@ class YorkYKFSensor(CoordinatorEntity, SensorEntity):
             self._attr_state_class = SensorStateClass.TOTAL_INCREASING
 
     @property
+    def available(self):
+        if self._key in CONFIG_DEPENDENT:
+            return self.coordinator.ready
+        return self.coordinator.block_available("plc" if self._key in PLC_SENSORS else "unit")
+
+    @property
     def native_value(self):
         data = self.coordinator.data
         if self._key == "electric_energy_kwh":
@@ -158,7 +185,9 @@ class YorkYKFCommunicationSensor(YorkYKFSensor):
 
     @property
     def native_value(self):
+        if self._metric == "read_success_percent":
+            return self.coordinator.read_success_percent
         value = self.coordinator.communication.get(self._metric)
-        if self._metric == "last_success_utc" and value:
+        if self._metric.endswith("_utc") and value:
             return datetime.fromisoformat(value)
         return value
