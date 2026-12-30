@@ -48,7 +48,30 @@ async def async_setup_entry(
     ])
 
 
-class YorkYKFClimate(CoordinatorEntity, ClimateEntity):
+PARALLEL_UPDATES = 0
+
+
+class _YorkTarget(CoordinatorEntity, ClimateEntity):
+    _address: int
+    _target_key: str
+
+    @property
+    def extra_state_attributes(self):
+        pending = self.coordinator.pending_targets.get(self._address)
+        return {
+            "pending_temperature": pending[1] if pending else None,
+            "confirmed_temperature": self.coordinator.data.get(self._target_key),
+        }
+
+    @property
+    def native_target_temperature(self):
+        pending = self.coordinator.pending_targets.get(self._address)
+        if pending and self.coordinator.entry.options.get("preview_target", False):
+            return pending[1]
+        return self.coordinator.data.get(self._target_key)
+
+
+class YorkYKFClimate(_YorkTarget):
     """Sterowanie obiegiem CO strefy 1 przez rejestry sterownika."""
 
     _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
@@ -77,9 +100,8 @@ class YorkYKFClimate(CoordinatorEntity, ClimateEntity):
     def native_current_temperature(self):
         return self.coordinator.data.get("water_out_temp")
 
-    @property
-    def native_target_temperature(self):
-        return self.coordinator.data.get("t1s_zone1")
+    _address = 11
+    _target_key = "t1s_zone1"
 
     @property
     def hvac_mode(self):
@@ -120,10 +142,10 @@ class YorkYKFClimate(CoordinatorEntity, ClimateEntity):
     async def async_set_temperature(self, **kwargs) -> None:
         if kwargs.get("hvac_mode") not in (None, self.hvac_mode):
             raise HomeAssistantError("Set the operating mode separately before setting temperature")
-        await self.coordinator.async_write_register(11, _whole_temperature(kwargs))
+        await self.coordinator.async_request_target(11, _whole_temperature(kwargs))
 
 
-class YorkYKFDHWClimate(CoordinatorEntity, ClimateEntity):
+class YorkYKFDHWClimate(_YorkTarget):
     """DHW setpoint and explicitly verified enable bit."""
 
     _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
@@ -152,9 +174,8 @@ class YorkYKFDHWClimate(CoordinatorEntity, ClimateEntity):
     def native_current_temperature(self):
         return self.coordinator.data.get("dhw_temp_t5")
 
-    @property
-    def native_target_temperature(self):
-        return self.coordinator.data.get("dhw_setpoint")
+    _address = 4
+    _target_key = "dhw_setpoint"
 
     @property
     def hvac_mode(self):
@@ -186,7 +207,7 @@ class YorkYKFDHWClimate(CoordinatorEntity, ClimateEntity):
     async def async_set_temperature(self, **kwargs) -> None:
         if kwargs.get("hvac_mode") not in (None, self.hvac_mode):
             raise HomeAssistantError("Set DHW mode separately")
-        await self.coordinator.async_write_register(4, _whole_temperature(kwargs))
+        await self.coordinator.async_request_target(4, _whole_temperature(kwargs))
 
 
 # Compatibility with HA versions before 2026.11. Do not register deprecated

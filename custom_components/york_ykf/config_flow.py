@@ -63,6 +63,8 @@ class YorkYKFOptionsFlow(config_entries.OptionsFlow):
         return self.async_show_form(step_id="init", data_schema=vol.Schema({
             vol.Required("enable_control", default=self.config_entry.options.get("enable_control", False)): bool,
             vol.Required("confirm_dhw_bit2", default=self.config_entry.options.get("confirm_dhw_bit2", False)): bool,
+            vol.Required("short_poll", default=self.config_entry.options.get("short_poll", True)): bool,
+            vol.Required("preview_target", default=self.config_entry.options.get("preview_target", False)): bool,
             vol.Required("read_timeout", default=self.config_entry.options.get("read_timeout", 2)):
                 vol.All(vol.Coerce(int), vol.Range(min=1, max=5)),
             vol.Required("show_unverified_t1", default=self.config_entry.options.get("show_unverified_t1", False)): bool,

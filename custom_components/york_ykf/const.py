@@ -3,9 +3,9 @@ DEFAULT_PORT = 8899
 DEFAULT_SLAVE = 1
 DEFAULT_SCAN_INTERVAL = 15
 POLL_OPTIONS = {
-    "control_interval": (5, 5, 60),
+    "control_interval": (30, 5, 60),
     "telemetry_interval": (15, 5, 120),
-    "configuration_interval": (60, 30, 600),
+    "configuration_interval": (300, 30, 600),
 }
 
 

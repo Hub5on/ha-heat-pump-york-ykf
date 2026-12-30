@@ -31,7 +31,9 @@
           "telemetry_interval": "Odświeżanie parametrów pracy (s)",
           "configuration_interval": "Odświeżanie konfiguracji i limitów (s)",
           "show_unverified_t1": "Pokazuj niezweryfikowany odczyt T1",
-          "read_timeout": "Limit czasu odczytu Modbus (1–5 s)"
+          "read_timeout": "Limit czasu odczytu Modbus (1–5 s)",
+          "short_poll": "Testuj krótszy odczyt nastaw (0–6)",
+          "preview_target": "Pokazuj żądaną temperaturę w climate przed potwierdzeniem (wpływa na automatyzacje)"
         }
       }
     }
