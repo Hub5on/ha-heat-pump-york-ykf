@@ -19,7 +19,7 @@ async def validate_connection(data):
     try:
         if not await client.connect():
             return False
-        for address, count in ((0, 13), (100, 47), (200, 9), (210, 2)):
+        for address, count in ((0, 7), (7, 3), (11, 2), (100, 47), (200, 9), (210, 2)):
             result = await client.read_holding_registers(address=address, count=count, device_id=data[CONF_SLAVE])
             if result.isError() or len(getattr(result, "registers", [])) != count:
                 return False

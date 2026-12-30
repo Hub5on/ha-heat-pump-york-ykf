@@ -106,15 +106,14 @@ def fake_coordinator(enabled=True, confirm=False):
     c.slave = 1
     c._ensure_connected = AsyncMock()
     c.async_refresh = AsyncMock()
-    plc = [4,3,0,42,45,0,0x0403,0,0,0,0,38,38]
+    plc = [4,3,0x2626,42,45,0,0x0403,0,0,0,None,38,38]
+    c.data["raw_plc_registers"] = plc.copy()
     async def apply(address, values, masks):
-        confirmed = plc.copy()
-        confirmed[address:address + len(values)] = values
-        return confirmed
+        return values.copy()
     c._apply_locked = AsyncMock(side_effect=apply)
     limits = [0x0712,0x1919,0x0505,0x3737,0x1616,60,34,60,40]
     async def read(address,count):
-        return {0:plc,200:limits,210:[(1<<15)|(1<<7)|(1<<9)|(1<<4),1<<3]}[address]
+        return {0:plc[:7],7:plc[7:10],11:plc[11:13],200:limits,210:[(1<<15)|(1<<7)|(1<<9)|(1<<4),1<<3]}[address]
     c._read_registers = AsyncMock(side_effect=read)
     return c,plc,limits
 
@@ -204,7 +203,7 @@ async def test_poll_decodes_signed_temperatures_and_scales():
     for address,value in {100:55,101:3,104:33,105:35,107:0xFFFF,111:25,115:45,120:37,121:255,134:37,138:125,140:450,143:1,144:2,145:3,146:4}.items():
         unit[address-100] = value
     async def read(address,count):
-        return {0:plc,100:unit,200:limits,210:[(1<<15)|(1<<7),1<<1]}[address]
+        return {0:plc[:7],7:plc[7:10],11:plc[11:13],100:unit,200:limits,210:[(1<<15)|(1<<7),1<<1]}[address]
     c._read_registers = AsyncMock(side_effect=read)
     c.data = None
     data = await c._async_update_data()
@@ -333,14 +332,14 @@ async def test_poll_only_due_blocks(monkeypatch):
     c.data = None
     clock = [100.0]
     monkeypatch.setattr(module, "monotonic", lambda: clock[0])
-    blocks = {0: plc, 100: [0]*47, 200: limits, 210: [1<<7, 0]}
+    blocks = {0: plc[:7], 7: plc[7:10], 11: plc[11:13], 100: [0]*47, 200: limits, 210: [1<<7, 0]}
     c._read_registers = AsyncMock(side_effect=lambda address, count: blocks[address])
     c.data = await c._async_update_data()
-    assert c._read_registers.await_count == 4
+    assert c._read_registers.await_count == 6
     c._read_registers.reset_mock()
     clock[0] += 5
     c.data = await c._async_update_data()
-    c._read_registers.assert_awaited_once_with(0, 13)
+    c._read_registers.assert_awaited_once_with(0, 7)
     c._read_registers.reset_mock()
     clock[0] += 10
     c.data = await c._async_update_data()
@@ -348,7 +347,7 @@ async def test_poll_only_due_blocks(monkeypatch):
     c._read_registers.reset_mock()
     c.last_update_success = False
     await c._async_update_data()
-    assert c._read_registers.await_count == 4
+    assert c._read_registers.await_count == 6
 
 
 def test_t1_optional_and_t5_configuration_filter():
@@ -405,7 +404,7 @@ async def test_unrelated_changes_reject_confirmation(monkeypatch, addr, wanted, 
     c, plc, _ = fake_coordinator()
     monkeypatch.setattr(asyncio, "sleep", AsyncMock())
     plc[addr] = actual
-    c._read_registers.return_value = plc
+    c._read_registers = AsyncMock(return_value=[actual])
     with pytest.raises(HomeAssistantError, match="Unexpected change"):
         await c._verify_locked(addr, [wanted], [mask])
 
@@ -431,11 +430,11 @@ async def test_partial_poll_and_full_recovery(failed, expected):
     c, plc, limits = fake_coordinator()
     unit = [0] * 47
     c.data = c._decode(plc.copy(), unit.copy(), [0, 0], limits)
-    blocks = {0: plc, 100: unit, 210: [1 << 7, 0], 200: limits}
+    blocks = {0: plc[:7], 7: plc[7:10], 11: plc[11:13], 100: unit, 210: [1 << 7, 0], 200: limits}
     def read(address, count):
         if address == failed:
             raise UpdateFailed("transport error")
-        return blocks[address]
+        return plc[address:address+count] if address < 13 else blocks[address]
     c._read_registers = AsyncMock(side_effect=read)
     plc[11] = 40
     unit[5] = 33
@@ -452,7 +451,7 @@ async def test_partial_poll_and_full_recovery(failed, expected):
     failed = None
     c._read_registers.reset_mock()
     c.data = await c._async_update_data()
-    assert c._read_registers.await_count == 4
+    assert c._read_registers.await_count == 6
     assert c.ready and sensor.available and sensor.native_value == 33
 
 
@@ -523,7 +522,7 @@ async def test_external_cancel_does_not_retry_wrapped_cancel():
         except asyncio.CancelledError as err:
             raise ModbusException("cancelled") from err
     c.client.read_holding_registers = AsyncMock(side_effect=older_client)
-    task = asyncio.create_task(c._read_registers(0, 13))
+    task = asyncio.create_task(c._read_registers(0, 7))
     await asyncio.wait_for(sent.wait(), 2)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -539,18 +538,18 @@ async def test_short_poll_and_packed_change():
     c.data = c._decode(plc.copy(), [0]*47, [128, 0], limits)
     from time import monotonic
     c._block_times = dict(full_plc=monotonic(), config=monotonic(), unit=monotonic())
-    c._read_registers = AsyncMock(side_effect=lambda addr, count: plc[:count])
+    c._read_registers = AsyncMock(side_effect=lambda addr, count: plc[addr:addr+count])
     c.data = await c._async_update_data()
     c._read_registers.assert_awaited_once_with(0, 7)
     assert c.data["t1s_zone1"] == 38
     plc[2] += 1
     del c._block_times["plc"]
     c.data = await c._async_update_data()
-    assert c._read_registers.await_args.args == (0, 13)
+    assert c._read_registers.await_args.args == (11, 2)
     assert c.short_disabled_reason == "packed_targets_differ"
     assert c.data["t1s_zone1"] == 38
     await c._poll_settings(plc, False)
-    assert c._read_registers.await_args.args == (0, 13)
+    assert c._read_registers.await_args.args == (11, 2)
 
 
 @pytest.mark.asyncio
@@ -558,12 +557,11 @@ async def test_short_failure_requires_full_poll():
     from homeassistant.helpers.update_coordinator import UpdateFailed
     c, plc, _ = fake_coordinator()
     plc[2] = 38*257
-    c._read_registers = AsyncMock(side_effect=[UpdateFailed("timeout"), plc])
+    c._read_registers = AsyncMock(side_effect=[UpdateFailed("timeout"), plc[:7], plc[7:10], plc[11:]])
     with pytest.raises(UpdateFailed):
         await c._poll_settings(plc, False)
-    assert c.short_disabled_reason == "short_read_failed"
-    assert await c._poll_settings(plc, False) == plc
-    assert c._read_registers.await_args.args == (0, 13)
+    assert await c._poll_settings(plc, True) == plc
+    assert c._read_registers.await_args.args == (11, 2)
 
 
 @pytest.mark.asyncio
@@ -607,7 +605,7 @@ async def test_fresh_limits_even_on_cache_hit():
     c._block_times["config"] = then = monotonic()
     await c.async_write_register(11, 40)
     assert c._block_times["config"] == then
-    assert [call.args[0] for call in c._read_registers.await_args_list] == [0, 200]
+    assert [call.args[0] for call in c._read_registers.await_args_list] == [0, 11, 200]
     limits[3] = 0x3727
     with pytest.raises(HomeAssistantError):
         await c.async_write_register(11, 41)
@@ -625,3 +623,46 @@ async def test_two_independent_targets_and_power_off():
     await asyncio.gather(heating, dhw)
     c._apply_locked.assert_awaited_once_with(4, [48], [65535])
     assert not c.pending_targets and c._priority.is_set()
+
+
+@pytest.mark.asyncio
+async def test_setup_reads_split_ranges_without_reserved_word(monkeypatch):
+    from custom_components.york_ykf import config_flow
+    client = MagicMock()
+    client.connect = AsyncMock(return_value=True)
+    async def read(address, count, device_id):
+        assert not address <= 10 < address + count
+        reply = MagicMock()
+        reply.isError.return_value = False
+        reply.registers = [0x0742 if address == 200 else 0] * count
+        return reply
+    client.read_holding_registers = AsyncMock(side_effect=read)
+    monkeypatch.setattr(config_flow, "AsyncModbusTcpClient", lambda **kwargs: client)
+    assert await config_flow.validate_connection({"host": "localhost", "port": 8899, "slave": 1})
+    assert [(call.kwargs["address"], call.kwargs["count"])
+            for call in client.read_holding_registers.await_args_list] == [
+        (0, 7), (7, 3), (11, 2), (100, 47), (200, 9), (210, 2)]
+    client.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_split_ranges_with_short_option_disabled():
+    c, plc, _ = fake_coordinator()
+    c.entry.options["short_poll"] = False
+    plc[7:10] = [1, 2, 1]
+    result = await c._poll_settings(None, True)
+    assert result == plc and result[10] is None
+    c._read_registers.reset_mock()
+    await c._poll_settings(result, False)
+    assert [call.args for call in c._read_registers.await_args_list] == [(0, 7), (11, 2)]
+
+
+@pytest.mark.asyncio
+async def test_zone_verification_failure_never_writes():
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+    c, plc, _ = fake_coordinator()
+    c._read_registers.side_effect = [plc[:7], UpdateFailed("missing zone targets")]
+    with pytest.raises(HomeAssistantError):
+        await c.async_write_register(11, 39)
+    assert c._needs_recovery
+    c._apply_locked.assert_not_awaited()

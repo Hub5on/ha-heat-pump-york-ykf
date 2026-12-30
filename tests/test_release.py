@@ -15,6 +15,7 @@ from homeassistant.exceptions import HomeAssistantError
 async def test_lifecycle_and_transport(hass, enable_custom_integrations, socket_enabled):
     """Real pymodbus FC03 on localhost, with delayed, lost and healthy replies."""
     records = []
+    reads = []
     handlers = set()
     blocks = {
         0: [4, 3, 0x2626, 42, 45, 0, 0x0403, 0, 0, 0, 0, 38, 38],
@@ -45,13 +46,14 @@ async def test_lifecycle_and_transport(hass, enable_custom_integrations, socket_
                         continue
                     writer.write(request)
                     continue
-                assert fc == 3 and (count == len(blocks[addr]) or (addr, count) == (0, 7))
+                assert fc == 3 and not (addr <= 10 < addr + count)
+                reads.append((addr, count))
                 if fault == "drop":
                     continue
-                words = blocks[addr][:count]
+                words = blocks[0][addr:addr+count] if addr < 13 else blocks[addr][:count]
                 if fault == "late":
                     fault = None
-                    words[11] = 49
+                    words[4] = 49
                     await asyncio.sleep(0.85)
                 payload = struct.pack(f">{count}H", *words)
                 writer.write(struct.pack(">HHHBBB", tid, 0, len(payload)+3, uid, fc, len(payload)) + payload)
@@ -81,7 +83,7 @@ async def test_lifecycle_and_transport(hass, enable_custom_integrations, socket_
             coordinator.read_timeout = 0.15
             del coordinator._block_times["plc"]
             await coordinator.async_refresh()
-            assert coordinator.communication["requests_by_block"]["0:7"] == 1
+            assert coordinator.communication["requests_by_block"]["0:7"] == 2
             fault = "late"
             coordinator._block_times.clear()
             await coordinator.async_refresh()
@@ -99,14 +101,17 @@ async def test_lifecycle_and_transport(hass, enable_custom_integrations, socket_
             fault = None
             await coordinator.async_refresh()
             assert coordinator.ready
-            assert records[-4:] == [(3, 0), (3, 100), (3, 210), (3, 200)]
+            assert reads[-6:] == [(0, 7), (7, 3), (11, 2), (100, 47), (210, 2), (200, 9)]
             assert all(fc == 3 for fc, _ in records)
             coordinator.read_timeout = 2
             await coordinator.async_set_co_mode(3)
+            assert reads[-1] == (0, 2)
             assert blocks[0][:2] == [6, 3]
             await coordinator.async_write_register(4, 46)
+            assert reads[-1] == (4, 1)
             assert coordinator.data["dhw_setpoint"] == 46
             await coordinator.async_write_bit(0, 2, False)
+            assert reads[-1] == (0, 1)
             assert blocks[0][0] == 2
             # The gateway applied the write, but the reply never arrived.
             fault = "lost_ack"
@@ -132,7 +137,9 @@ async def test_lifecycle_and_transport(hass, enable_custom_integrations, socket_
             assert coordinator.communication["coalesced_targets"] == 2
             assert coordinator.communication["last_target_ms"] >= 400
             assert [r for r in records[before:] if r[0] == 6] == [(6, 11)]
-            assert blocks[0][11] == 43
+            assert reads[-1] == (11, 1)
+            assert coordinator.data["target_temp"] == blocks[0][11] == 43
+            assert coordinator.data["raw_plc_registers"][10] is None
             assert hass.states.get(co).attributes["pending_temperature"] is None
             assert await hass.config_entries.async_reload(entry.entry_id)
             await hass.async_block_till_done()

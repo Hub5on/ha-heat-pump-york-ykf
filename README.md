@@ -2,7 +2,7 @@
 
 [English](#english) | [Polski](#polski)
 
-**0.4.0-rc.2 — release candidate / wersja do testów**
+**0.4.0-rc.3 — release candidate / wersja do testów**
 
 ## English
 
@@ -24,23 +24,23 @@ Configure host, TCP port (default 8899) and Modbus Unit ID (default 1; match the
 - Forced heater overrides and disinfection writes are deliberately removed from the supported control surface pending hardware validation. Existing registry entries for removed entities may need manual cleanup. Do not bypass built-in protection, thermostat, or installer settings.
 - CO action can be unknown during possible DHW operation or defrost. Output bits are controller signals rather than proof of physical pump/valve movement.
 - Electrical energy is also exposed in kWh (confirmed against one YKF controller); raw counters remain available. Thermal energy remains raw until its unit and reset behavior are verified. Temperature sentinel/encoding behavior and physical data still require verification by firmware/model.
-- Polls require registers 0–12, 100–146, 200–208, 210–211. Unsupported maps are not silently accepted as a supported device. This candidate targets the documented monoblock family, not universal York compatibility.
+- Polls require registers 0–6, 7–9, 11–12, 100–146, 200–208, 210–211. Unsupported maps are not silently accepted as a supported device. This candidate targets the documented monoblock family, not universal York compatibility.
 
 ### Refresh settings
 
-In integration options, set control settings (5–60 s, default 30), operating data (5–120 s, default 15) and configuration (30–600 s, default 300). Timing depends on the gateway. A command checks fresh settings and limits, reads back the complete settings block and publishes confirmed settings without a full telemetry refresh. T1 is hidden by default; enable its unverified register reading only if useful. Register 132 remains in diagnostics, not as a frequency entity. Existing unique IDs are retained except the obsolete frequency entity; remove it from dashboards manually. Communication counters are included in diagnostics and optional diagnostic entities (disabled by default). A connectivity sensor reports the last successful refresh/recovery. Readback permits up to five reads with bounded delays for slow controllers; no write replay.
+In integration options, set control settings (5–60 s, default 30), operating data (5–120 s, default 15) and configuration (30–600 s, default 300). Timing depends on the gateway. A command checks fresh settings and limits, reads back the written registers and publishes confirmed settings without a full telemetry refresh. T1 is hidden by default; enable its unverified register reading only if useful. Register 132 remains in diagnostics, not as a frequency entity. Existing unique IDs are retained except the obsolete frequency entity; remove it from dashboards manually. Communication counters are included in diagnostics and optional diagnostic entities (disabled by default). A connectivity sensor reports the last successful refresh/recovery. Readback permits up to five reads with bounded delays for slow controllers; no write replay.
 
-### RC2 controls
+### RC3 controls
 
-Short polling (enabled by default) reads 0–6 between full polls. The integration reuses 7–12 only when packed targets, mode and function settings remain consistent. Startup, recovery, periodic verification and commands use full settings. A failed short read or inconsistent targets disable short polling for the session.
+Settings reads use separate ranges 0–6, 7–9 and 11–12. Register 10 is skipped. Forced operation flags are sampled at the configuration interval. Short polling (default) reuses verified zone targets between checks while the packed mirror, mode and function settings remain consistent. With short polling off or after a mismatch, each settings poll also reads 11–12 separately. Writes use targeted readback.
 
 Overlapping climate temperature calls within 400 ms are combined per circuit. The optional target preview changes the climate temperature attribute immediately, including for automations. Use the confirmed setpoint sensors or the confirmed_temperature attribute in °C for feedback. The pending_temperature attribute clears after completion. Existing options are preserved.
 
-### RC2 communication
+### RC3 communication
 
 The read deadline is adjustable from 1 to 5 seconds (default 2). The same deadline applies separately to establishing a connection. Use 5 s for slow gateways. Write timeout remains 5 s. A transport failure closes the connection before retrying. FC03 busy and gateway exceptions (6, 10, 11) also permit up to three attempts. Invalid data and permanent protocol errors fail immediately.
 
-If a later block fails after a valid setup, only independent readings refreshed this cycle remain available. Control and connectivity stay off until a complete poll succeeds. Diagnostics distinguish logical reads (including readback), FC03 attempts, recovered reads, connection failures and errors by start address. Success percentage includes recovered reads. Counters reset on reload. See [field test and rollback](docs/RC2.md).
+If a later block fails after a valid setup, only independent readings refreshed this cycle remain available. Control and connectivity stay off until a complete poll succeeds. Diagnostics distinguish logical reads (including readback), FC03 attempts, recovered reads, connection failures and errors by start address. Success percentage includes recovered reads. Counters reset on reload. See [field test and rollback](docs/RC3.md).
 
 ### Troubleshooting
 
@@ -68,23 +68,23 @@ Podaj host bramki, port TCP (domyślnie 8899) i Unit ID (domyślnie 1; zgodny ze
 - Wymuszenia grzałek i zapis dezynfekcji są wyłączone do czasu testów sprzętowych. Stare encje mogą wymagać usunięcia z rejestru HA. Nie omijaj zabezpieczeń urządzenia.
 - Akcja CO może być nieznana podczas możliwego grzania CWU lub odszraniania. Wyjścia sterownika nie są potwierdzeniem fizycznej pracy pompy lub zaworu.
 - Energia elektryczna jest również dostępna w kWh (potwierdzona na jednym sterowniku YKF); surowe liczniki pozostają dostępne. Energia cieplna pozostaje surowa do potwierdzenia jednostki i resetów. Kodowanie temperatur i wartości zastępcze należy potwierdzić na danym firmware.
-- Odczyt wymaga rejestrów 0–12, 100–146, 200–208 i 210–211. Wersja RC dotyczy udokumentowanej rodziny monoblok, a nie wszystkich modeli York.
+- Odczyt wymaga rejestrów 0–6, 7–9, 11–12, 100–146, 200–208 i 210–211. Wersja RC dotyczy udokumentowanej rodziny monoblok, a nie wszystkich modeli York.
 
 ### Odświeżanie
 
-W opcjach integracji ustaw odczyt nastaw (5–60 s, domyślnie 30), parametrów pracy (5–120 s, domyślnie 15) oraz konfiguracji (30–600 s, domyślnie 300). Czas zależy od bramki. Po zapisie odczytywany jest pełny blok nastaw, a potwierdzony stan publikowany bez oczekiwania na telemetrię. T1 domyślnie ukryty; opcja pozwala wyświetlić niezweryfikowany odczyt. Rejestr 132 pozostaje w diagnostyce, bez encji częstotliwości. Dotychczasowe unique_id zachowane poza usuniętą częstotliwością; usuń stare wskazanie z kart ręcznie. Statystyki komunikacji dostępne w diagnostyce i opcjonalnych encjach diagnostycznych (domyślnie wyłączonych). Sensor połączenia pokazuje stan ostatniego odczytu/odzyskiwania. Odczyt potwierdzający może wykonać do pięciu prób z przerwami; bez ponawiania zapisu.
+W opcjach integracji ustaw odczyt nastaw (5–60 s, domyślnie 30), parametrów pracy (5–120 s, domyślnie 15) oraz konfiguracji (30–600 s, domyślnie 300). Czas zależy od bramki. Po zapisie odczytywane są zapisane rejestry, a potwierdzony stan publikowany bez oczekiwania na telemetrię. T1 domyślnie ukryty; opcja pozwala wyświetlić niezweryfikowany odczyt. Rejestr 132 pozostaje w diagnostyce, bez encji częstotliwości. Dotychczasowe unique_id zachowane poza usuniętą częstotliwością; usuń stare wskazanie z kart ręcznie. Statystyki komunikacji dostępne w diagnostyce i opcjonalnych encjach diagnostycznych (domyślnie wyłączonych). Sensor połączenia pokazuje stan ostatniego odczytu/odzyskiwania. Odczyt potwierdzający może wykonać do pięciu prób z przerwami; bez ponawiania zapisu.
 
-### Sterowanie w RC2
+### Sterowanie w RC3
 
-Krótszy odczyt 0–6 jest domyślnie włączony. Rejestry 7–12 pozostają w pamięci, jeśli nastawy z rejestru 2, tryb i funkcje się nie zmieniły. Start, odzyskiwanie połączenia, okresowa kontrola i sterowanie korzystają z pełnych nastaw. Niespójność nastaw lub nieudany krótki odczyt wyłączają ten wariant do przeładowania.
+Odczyt nastaw jest podzielony na zakresy 0–6, 7–9 i 11–12. Rejestr 10 jest pomijany. Wymuszenia są odczytywane z częstotliwością konfiguracji. Krótki odczyt (domyślny) wykorzystuje sprawdzone nastawy stref pomiędzy kontrolami, jeśli zgadzają się z rejestrem 2, a tryb i funkcje się nie zmieniły. Po wykryciu rozbieżności lub wyłączeniu skrótu każdy odczyt nastaw obejmuje dodatkowe osobne zapytanie o 11–12.
 
 Integracja łączy nakładające się zmiany temperatury climate w oknie 400 ms osobno dla CO i CWU. Opcjonalny podgląd od razu zmienia atrybut temperatury również dla automatyzacji. Do potwierdzenia używaj sensorów nastaw lub atrybutu confirmed_temperature w °C. Atrybut pending_temperature znika po zakończeniu operacji (wartość null). Zapisane opcje zostają zachowane.
 
-### Komunikacja w RC2
+### Komunikacja w RC3
 
 Limit odczytu można ustawić od 1 do 5 s (domyślnie 2 s). Taki sam limit obowiązuje osobno przy nawiązywaniu połączenia. Dla wolnych bramek wybierz 5 s. Limit zapisu pozostaje równy 5 s. Po błędzie transmisji integracja zamyka połączenie przed ponowieniem. Wyjątki FC03 o kodach 6, 10 i 11 również dopuszczają do trzech prób. Nieprawidłowe dane i trwałe błędy protokołu kończą odczyt od razu.
 
-Jeśli po poprawnym uruchomieniu zawiedzie kolejny blok, dostępne pozostają niezależne pomiary odświeżone w tym cyklu. Sterowanie jest zablokowane do pełnego odczytu. Diagnostyka rozróżnia odczyty logiczne, próby FC03, odzyskane odczyty, błędy połączenia i adresy bloków z błędami. Skuteczność uwzględnia odczyty odzyskane. Liczniki zerują się po przeładowaniu. Zobacz [plan testu i powrotu do RC1](docs/RC2.md).
+Jeśli po poprawnym uruchomieniu zawiedzie kolejny blok, dostępne pozostają niezależne pomiary odświeżone w tym cyklu. Sterowanie jest zablokowane do pełnego odczytu. Diagnostyka rozróżnia odczyty logiczne, próby FC03, odzyskane odczyty, błędy połączenia i adresy bloków z błędami. Skuteczność uwzględnia odczyty odzyskane. Liczniki zerują się po przeładowaniu. Zobacz [plan testu i powrotu do RC2](docs/RC3.md).
 
 ### Problemy
 
