@@ -3,11 +3,11 @@
     "step": {
       "user": {
         "title": "York YKF Heat Pump",
-        "description": "Enter the connection details for your Modbus TCP gateway (for example, a compatible USR gateway).",
+        "description": "Enter the Modbus TCP gateway address and the heat pump controller’s Unit ID.",
         "data": {
           "host": "IP address",
           "port": "TCP port",
-          "slave": "Slave address (Unit ID)"
+          "slave": "Controller address (Unit ID)"
         }
       }
     },
@@ -22,18 +22,18 @@
   "options": {
     "step": {
       "init": {
-        "title": "Control safety",
-        "description": "Compare readings against the wired controller first. Confirm BIT2 only after verifying it on your own device.",
+        "title": "Control and polling",
+        "description": "Check the readings against the wired controller before enabling writes. For DHW control, verify bit 2 of register 0 first.",
         "data": {
           "enable_control": "Enable Modbus writes",
-          "confirm_dhw_bit2": "I verified register 0 BIT2 controls DHW",
+          "confirm_dhw_bit2": "I verified that bit 2 of register 0 controls DHW",
           "control_interval": "Control settings refresh (s)",
           "telemetry_interval": "Operating data refresh (s)",
           "configuration_interval": "Configuration and limits refresh (s)",
           "show_unverified_t1": "Show unverified T1 reading",
           "read_timeout": "Modbus read timeout (1–5 s)",
-          "short_poll": "Test short settings reads (0–6)",
-          "preview_target": "Preview requested climate target before confirmation (affects automations)"
+          "short_poll": "Short settings reads (registers 0–6)",
+          "preview_target": "Show the requested temperature before the pump confirms it (also affects automations)"
         }
       }
     }

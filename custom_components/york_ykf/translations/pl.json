@@ -3,11 +3,11 @@
     "step": {
       "user": {
         "title": "Pompa ciepła York YKF",
-        "description": "Podaj dane połączenia z bramką Modbus TCP (np. kompatybilną bramką USR).",
+        "description": "Podaj adres bramki Modbus TCP oraz adres sterownika pompy (Unit ID).",
         "data": {
           "host": "Adres IP",
           "port": "Port TCP",
-          "slave": "Adres slave (Unit ID)"
+          "slave": "Adres sterownika (Unit ID)"
         }
       }
     },
@@ -22,18 +22,18 @@
   "options": {
     "step": {
       "init": {
-        "title": "Bezpieczeństwo sterowania",
-        "description": "Najpierw porównaj odczyty ze sterownikiem. Potwierdź BIT2 wyłącznie po sprawdzeniu na własnym urządzeniu.",
+        "title": "Sterowanie i odczyty",
+        "description": "Przed włączeniem zapisu porównaj odczyty z panelem pompy. Sterowanie CWU wymaga sprawdzenia bitu 2 rejestru 0.",
         "data": {
           "enable_control": "Zezwól na zapis Modbus",
-          "confirm_dhw_bit2": "Potwierdzam, że BIT2 rejestru 0 steruje CWU",
+          "confirm_dhw_bit2": "Potwierdzam, że bit 2 rejestru 0 steruje CWU",
           "control_interval": "Odświeżanie nastaw i sterowania (s)",
           "telemetry_interval": "Odświeżanie parametrów pracy (s)",
           "configuration_interval": "Odświeżanie konfiguracji i limitów (s)",
           "show_unverified_t1": "Pokazuj niezweryfikowany odczyt T1",
           "read_timeout": "Limit czasu odczytu Modbus (1–5 s)",
-          "short_poll": "Testuj krótszy odczyt nastaw (0–6)",
-          "preview_target": "Pokazuj żądaną temperaturę w climate przed potwierdzeniem (wpływa na automatyzacje)"
+          "short_poll": "Krótki odczyt nastaw (rejestry 0–6)",
+          "preview_target": "Pokazuj nową temperaturę przed potwierdzeniem przez pompę (również w automatyzacjach)"
         }
       }
     }
