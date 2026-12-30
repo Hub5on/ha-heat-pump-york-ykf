@@ -191,22 +191,24 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
         return plc[2] & 255 == plc[11] and plc[2] >> 8 == plc[12]
 
     async def _poll_settings(self, previous, full):
-        """Use a short sample only when both confirmed targets remain unchanged."""
-        if self.entry.options.get("short_poll", True) and not self.short_disabled_reason:
-            if previous and not self._packed_matches(previous):
-                self.short_disabled_reason = "packed_targets_differ"
-            elif previous and not full:
-                try:
-                    head = await self._read_registers(0, 7)
-                except UpdateFailed:
-                    self.short_disabled_reason = "short_read_failed"
-                    raise
-                if head[2] == previous[2] and head[1] == previous[1] and head[5] == previous[5]:
-                    return head + previous[7:]
-        plc = await self._read_registers(0, 13)
+        """Keep address indexing intact. Reserved word 10 is never requested."""
+        head = await self._read_registers(PLC_READ_START, PLC_READ_COUNT)
+        if full or previous is None:
+            forced = await self._read_registers(7, 3)
+        else:
+            forced = previous[7:10]
+
+        verify_zones = (
+            full or previous is None or not self.entry.options.get("short_poll", True)
+            or self.short_disabled_reason or head[1:3] != previous[1:3]
+            or head[5] != previous[5] or not self._packed_matches(previous)
+        )
+        zones = await self._read_registers(11, 2) if verify_zones else previous[11:13]
+        plc = head + forced + [None] + zones
         if not self._packed_matches(plc):
             self.short_disabled_reason = "packed_targets_differ"
-        self._block_times["full_plc"] = monotonic()
+        if full or previous is None:
+            self._block_times["full_plc"] = monotonic()
         return plc
 
     async def _async_update_data(self) -> dict:
@@ -467,8 +469,7 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
         # Retry only reads, never the command itself.
         for delay in (0.05, 0.5, 1.0, 2.0, 2.0):
             await asyncio.sleep(delay)
-            plc = await self._read_registers(PLC_READ_START, PLC_READ_COUNT)
-            actual = plc[address:address + len(values)]
+            actual = await self._read_registers(address, len(values))
             # Check shared power permissions, function flags and both curve bytes.
             # Reserved bits outside the documented fields may vary by firmware.
             if all((a & m) == (v & m) for a, v, m in zip(actual, values, masks)):
@@ -477,7 +478,7 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                     raise HomeAssistantError(
                         f"Unexpected change in shared register {address}; check controller"
                     )
-                return plc
+                return actual
         raise HomeAssistantError(
             f"Modbus write not confirmed at register {address}; check the wired controller"
         )
@@ -563,7 +564,18 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                 if self._closing or (token and self.pending_targets.get(address) is not token):
                     return False
                 attempted = True
-                plc = await self._read_registers(0, 13)
+                head = await self._read_registers(PLC_READ_START, PLC_READ_COUNT)
+                previous = self.data["raw_plc_registers"]
+                # Always verify separate zone targets before using them to
+                # validate a command. Never rely on the packed mirror for writes.
+                check_zones = (
+                    address in (11, 12) or (kind == "mode" and value != 0)
+                    or (kind == "bit" and address == 0 and position == 1 and value)
+                    or head[1:3] != previous[1:3] or head[5] != previous[5]
+                    or not self._packed_matches(previous)
+                )
+                zones = await self._read_registers(11, 2) if check_zones else previous[11:13]
+                plc = head + previous[7:10] + [None] + zones
                 limits = await self._read_registers(200, 9)
                 # Zone 1 manual target permission depends on fresh PLC flags,
                 # mode and limits. It never uses capability bits 210/211.
@@ -593,12 +605,12 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                     if value == 0:
                         updated = plc[0] & ~2
                         if updated != plc[0]:
-                            plc = await self._apply_locked(0, [updated], [2])
+                            plc[0:1] = await self._apply_locked(0, [updated], [2])
                     else:
                         updated = plc[0] | 2
                         if updated != plc[0] or value != plc[1]:
                             # FC16 avoids separate mode/enable commands. No FC06 fallback.
-                            plc = await self._apply_locked(0, [updated, value], [2, 0xFFFF])
+                            plc[0:2] = await self._apply_locked(0, [updated, value], [2, 0xFFFF])
                 elif kind == "register":
                     bounds = self.temperature_bounds(address, plc, limits)
                     if bounds is None or not bounds[0] <= value <= bounds[1]:
@@ -614,7 +626,7 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                     if address in (11, 12) and plc[5] & (1 << (12 if address == 11 else 13)):
                         raise HomeAssistantError("Manual water setpoint blocked while weather curve is enabled")
                     if value != plc[address]:
-                        plc = await self._apply_locked(address, [value], [0xFFFF])
+                        plc[address:address + 1] = await self._apply_locked(address, [value], [0xFFFF])
                 elif kind == "bit":
                     if address == 0 and position == 2:
                         if not self.dhw_control_enabled or not cfg210 & (1 << 15):
@@ -640,18 +652,18 @@ class YorkYKFCoordinator(DataUpdateCoordinator):
                     mask = 1 << position
                     updated = (plc[address] | mask) if value else (plc[address] & ~mask)
                     if updated != plc[address]:
-                        plc = await self._apply_locked(address, [updated], [mask])
+                        plc[address:address + 1] = await self._apply_locked(address, [updated], [mask])
                 elif kind == "byte":
                     if position == 8 and not cfg211 & (1 << 3):
                         raise HomeAssistantError("Zone 2 is not configured")
                     mask = 255 << position
                     updated = (plc[address] & ~mask) | (value << position)
                     if updated != plc[address]:
-                        plc = await self._apply_locked(address, [updated], [mask])
+                        plc[address:address + 1] = await self._apply_locked(address, [updated], [mask])
                 # Publish only a controller readback, not the requested value.
                 # Preserve the last telemetry sample and its original deadline.
                 data = self._decode(plc, self.data["raw_unit_registers"], [cfg210, cfg211], limits)
-                self._block_times.update(plc=monotonic(), full_plc=monotonic())
+                self._block_times["plc"] = monotonic()
                 if not cache_ok:
                     self._block_times["config"] = monotonic()
                 self.communication["last_command_ms"] = round((monotonic() - started) * 1000)

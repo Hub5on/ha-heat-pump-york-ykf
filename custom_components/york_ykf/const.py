@@ -22,6 +22,6 @@ CONF_SLAVE = "slave"
 
 # Dokumentacja York YKF: mapa sterownika przewodowego i parametrów urządzenia.
 PLC_READ_START = 0
-PLC_READ_COUNT = 13
+PLC_READ_COUNT = 7
 UNIT_READ_START = 100
 UNIT_READ_COUNT = 47
